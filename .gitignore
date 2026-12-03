@@ -1,6 +1,7 @@
 config.yaml
 frpc.toml
 .venv/
+logs/
 CodeBridge-portable.zip
 __pycache__/
 build/

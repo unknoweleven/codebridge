@@ -21,35 +21,54 @@
   .check { display:flex; align-items:center; gap:8px; margin-top:10px; font-size:13px; }
   button {
     padding:8px 16px; border:none; border-radius:6px; font-size:13px; cursor:pointer;
-    background:var(--accent); color:#fff; margin-right:8px;
+    background:var(--accent); color:#fff; margin-right:8px; margin-top:6px;
   }
   button.danger { background:#b54848; }
   button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); }
-  .actions { display:flex; align-items:center; gap:0; margin-top:4px; }
+  button.small { padding:4px 10px; font-size:12px; }
+  .actions { display:flex; align-items:center; gap:0; flex-wrap:wrap; }
   .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#555; margin-right:6px; }
   .dot.on { background:var(--ok); } .dot.off { background:var(--bad); }
   .svc { display:inline-block; margin-right:14px; font-size:13px; }
   pre {
     background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px;
-    font-size:12px; overflow:auto; max-height:260px; white-space:pre-wrap; color:#c9d4e3;
+    font-size:12px; overflow:auto; max-height:220px; white-space:pre-wrap; color:#c9d4e3;
   }
   .msg { font-size:13px; color:var(--dim); margin-left:8px; }
+  #projects { font-size:13px; margin-top:8px; }
+  #projects .item { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line);
+    border-radius:6px; margin-bottom:6px; }
+  #projects .item.active { border-color:var(--accent); }
+  #projects .path { flex:1; word-break:break-all; color:var(--dim); }
+  #projects .item.active .path { color:var(--fg); }
+  .badge { font-size:11px; padding:2px 8px; border-radius:10px; background:var(--accent); color:#fff; }
 </style>
 </head>
 <body>
 <main>
-  <h1>CodeBridge — Serena + mcpo + frp</h1>
-  <div class="sub">把本机代码库的语义检索/编辑能力，经 REST 网关与 frp 隧道安全暴露给远程客户端</div>
+  <h1>CodeBridge <span class="msg" id="version"></span></h1>
+  <div class="sub">Serena 语义引擎 + mcpo REST 网关 + frp 隧道，一体化配置</div>
 
   <section>
-    <h2>基本设置</h2>
-    <label>代码库路径</label>
-    <input type="text" id="project_path" placeholder="D:\projects\my-repo">
+    <h2>代码库</h2>
+    <div class="row">
+      <div style="flex:3"><input type="text" id="new_project" placeholder="D:\projects\my-repo"></div>
+      <div style="flex:0"><button onclick="addProject()">添加</button></div>
+    </div>
+    <div id="projects">尚未添加代码库</div>
+  </section>
+
+  <section>
+    <h2>服务设置</h2>
     <div class="row">
       <div><label>Serena 端口</label><input type="number" id="serena"></div>
       <div><label>mcpo 端口</label><input type="number" id="mcpo"></div>
       <div><label>API Key（可留空）</label><input type="password" id="api_key"></div>
     </div>
+    <div class="row">
+      <div><label>界面访问密码（留空 = 无需登录）</label><input type="password" id="ui_password"></div>
+    </div>
+    <div class="check"><input type="checkbox" id="auto_restart" checked> 子进程崩溃后自动重启</div>
   </section>
 
   <section>
@@ -73,63 +92,96 @@
       <button onclick="save()">保存配置</button>
       <button onclick="ctrl('start')">启动</button>
       <button class="danger" onclick="ctrl('stop')">停止</button>
-      <button class="ghost" onclick="loadFrpc()">预览 frpc.toml</button>
+      <button class="ghost" onclick="runCheck()">环境自检</button>
+      <button class="ghost" onclick="tunnelStatus()">隧道状态</button>
       <span class="msg" id="msg"></span>
     </div>
     <div style="margin:14px 0 6px" id="status"></div>
-    <pre id="frpc">frpc.toml 预览会显示在这里</pre>
+    <pre id="report">自检 / 隧道状态会显示在这里</pre>
     <pre id="logs">运行日志会显示在这里</pre>
   </section>
 </main>
 
 <script>
-const P = ["serena","mcpo"];
 let cfg = {};
-
-async function getConfig(){ const r = await (await fetch('/api/config')).json(); cfg = r.config; fill(r); status(); }
-function fill(r){
-  document.getElementById('project_path').value = cfg.project_path || '';
-  document.getElementById('serena').value = cfg.ports.serena;
-  document.getElementById('mcpo').value = cfg.ports.mcpo;
-  document.getElementById('api_key').value = cfg.api_key || '';
-  const f = cfg.frp;
-  document.getElementById('frp_enabled').checked = f.enabled;
-  document.getElementById('server_addr').value = f.server_addr || '';
-  document.getElementById('server_port').value = f.server_port;
-  document.getElementById('token').value = f.token || '';
-  document.getElementById('remote_port').value = f.remote_port || '';
-  document.getElementById('secret_key').value = f.secret_key || '';
-  document.getElementById('use_stcp').checked = f.use_stcp;
-}
-function collect(){
-  return {
-    project_path: val('project_path'),
-    api_key: val('api_key'),
-    ports: { serena:+val('serena'), mcpo:+val('mcpo'), app: cfg.ports.app },
-    frp: {
-      enabled: id('frp_enabled').checked,
-      server_addr: val('server_addr'),
-      server_port: +val('server_port'),
-      token: val('token'),
-      remote_port: +val('remote_port'),
-      use_stcp: id('use_stcp').checked,
-      secret_key: val('secret_key'),
-    }
-  };
-}
 const val = k => document.getElementById(k).value.trim();
 const id = k => document.getElementById(k);
 
+async function getConfig(){
+  const r = await (await fetch('/api/config')).json();
+  cfg = r.config; fill();
+  id('version').textContent = 'v' + ((await (await fetch('/api/version')).json()).version);
+  projects(); status();
+}
+function fill(){
+  id('serena').value = cfg.ports.serena;
+  id('mcpo').value = cfg.ports.mcpo;
+  id('api_key').value = cfg.api_key || '';
+  id('ui_password').value = cfg.ui_password || '';
+  id('auto_restart').checked = !!cfg.auto_restart;
+  const f = cfg.frp;
+  id('frp_enabled').checked = f.enabled;
+  id('server_addr').value = f.server_addr || '';
+  id('server_port').value = f.server_port;
+  id('token').value = f.token || '';
+  id('remote_port').value = f.remote_port || '';
+  id('secret_key').value = f.secret_key || '';
+  id('use_stcp').checked = f.use_stcp;
+}
+function collect(){
+  return {
+    projects: cfg.projects || [], active_project: cfg.active_project || '',
+    api_key: val('api_key'), ui_password: val('ui_password'),
+    auto_restart: id('auto_restart').checked,
+    ports: { serena:+val('serena'), mcpo:+val('mcpo'), app: cfg.ports.app },
+    frp: {
+      enabled: id('frp_enabled').checked,
+      server_addr: val('server_addr'), server_port: +val('server_port'),
+      token: val('token'), remote_port: +val('remote_port'),
+      use_stcp: id('use_stcp').checked, secret_key: val('secret_key'),
+    }
+  };
+}
 async function save(){
   try {
     const r = await fetch('/api/config', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(collect())});
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || r.status);
     cfg = j.config; note('已保存');
-  } catch(e){ note('保存失败: ' + e.message); }
+    return true;
+  } catch(e){ note('保存失败: ' + e.message); return false; }
 }
-async function ctrl(action){
+
+async function projects(){
+  const j = await (await fetch('/api/projects')).json();
+  cfg.projects = j.projects; cfg.active_project = j.active;
+  id('projects').innerHTML = j.projects.length ? j.projects.map(p =>
+    `<div class="item ${p===j.active?'active':''}">
+       ${p===j.active?'<span class="badge">当前</span>':''}
+       <span class="path">${p}</span>
+       <button class="ghost small" onclick="activate('${encodeURIComponent(p)}')">启用</button>
+       <button class="danger small" onclick="removeProject('${encodeURIComponent(p)}')">删除</button>
+     </div>`).join('') : '尚未添加代码库';
+}
+async function addProject(){
+  const p = val('new_project'); if (!p) return note('请填写路径');
+  await fetch('/api/projects', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:p})});
+  id('new_project').value = ''; projects(); note('已添加');
+}
+async function removeProject(p){
+  await fetch('/api/projects', {method:'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:decodeURIComponent(p)})});
+  projects(); note('已删除');
+}
+async function activate(p){
   await save();
+  const r = await fetch('/api/projects/activate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:decodeURIComponent(p)})});
+  const j = await r.json();
+  if (!r.ok) return note('切换失败: ' + (j.detail || r.status));
+  projects(); note(j.restarted ? '已切换并重启服务' : '已切换，启动后生效');
+}
+
+async function ctrl(action){
+  if (action === 'start' && !(await save())) return;
   try {
     const r = await fetch('/api/' + action, {method:'POST'});
     const j = await r.json();
@@ -138,17 +190,29 @@ async function ctrl(action){
   } catch(e){ note('操作失败: ' + e.message); }
 }
 async function status(){
-  try { renderStatus((await (await fetch('/api/status')).json()).status); } catch(e){}
+  try { const j = await (await fetch('/api/status')).json(); renderStatus(j.status); } catch(e){}
   setTimeout(status, 4000);
 }
 function renderStatus(s){
   id('status').innerHTML = ['serena','mcpo','frpc'].map(n => {
     if (!(n in s)) return '';
-    return `<span class="svc"><span class="dot ${s[n]?'on':'off'}"></span>${n}</span>`;
+    return `<span class="svc"><span class="dot ${s[n]?'on':'off'}"></span>${n}${s[n]?'':' (未运行)'}</span>`;
   }).join('');
 }
-async function loadFrpc(){
-  id('frpc').textContent = (await (await fetch('/api/preview/frpc')).json()).toml;
+
+async function runCheck(){
+  id('report').textContent = '检查中...';
+  const j = await (await fetch('/api/check')).json();
+  id('report').textContent =
+    `uv 工具:   ${j.uv ? '✓ 可用' : '✗ 未找到 (需要 bundled/uv.exe 或 PATH 中有 uv)'}\n` +
+    `frpc:      ${j.frpc ? '✓ 可用' : '✗ 未找到 (需要 bundled/frpc.exe 或 PATH 中有 frpc)'}\n` +
+    Object.entries(j.ports).map(([n, p]) => `端口 ${n} (${p.port}): ${p.free ? '✓ 空闲' : '✗ 被占用'}`).join('\n') +
+    `\n当前项目:  ${j.project || '(未设置)'}`;
+}
+async function tunnelStatus(){
+  id('report').textContent = '查询中...';
+  const j = await (await fetch('/api/tunnel')).json();
+  id('report').textContent = `隧道连接: ${j.running ? '✓ 运行中' : j.ok ? '未运行' : '✗ 查询失败'}\n\n` + j.output;
 }
 async function pollLogs(){
   try {

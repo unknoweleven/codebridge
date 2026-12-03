@@ -6,7 +6,8 @@ a = Analysis(
     pathex=["."],
     datas=[("web", "web")],
     binaries=[],
-    hiddenimports=["uvicorn.logging", "uvicorn.loops", "uvicorn.protocols"],
+    hiddenimports=["uvicorn.logging", "uvicorn.loops", "uvicorn.protocols",
+                   "pystray._win32"],
 )
 pyz = PYZ(a.pure)
 

@@ -10,9 +10,13 @@ from .paths import base_dir
 CONFIG_FILE = base_dir() / "config.yaml"
 
 DEFAULTS: dict[str, Any] = {
+    "projects": [],
+    "active_project": "",
     "project_path": "",
     "ports": {"serena": 9121, "mcpo": 8123, "app": 8300},
     "api_key": "",
+    "ui_password": "",
+    "auto_restart": True,
     "frp": {
         "enabled": False,
         "server_addr": "",
@@ -22,7 +26,6 @@ DEFAULTS: dict[str, Any] = {
         "use_stcp": False,
         "secret_key": "",
     },
-    "autostart": False,
 }
 
 
@@ -36,6 +39,13 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _migrate(data: dict) -> dict:
+    if data.get("project_path") and not data.get("projects"):
+        data["projects"] = [data["project_path"]]
+        data["active_project"] = data["project_path"]
+    return data
+
+
 class ConfigStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -46,7 +56,7 @@ class ConfigStore:
                 data = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
             else:
                 data = {}
-            return _merge(DEFAULTS, data)
+            return _migrate(_merge(DEFAULTS, data))
 
     def save(self, data: dict) -> dict:
         merged = _merge(DEFAULTS, data)
@@ -55,4 +65,4 @@ class ConfigStore:
                 yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
                 encoding="utf-8",
             )
-        return merged
+        return _migrate(dict(merged))
