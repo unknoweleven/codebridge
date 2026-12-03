@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CodeBridge</title>
+<style>
+  :root { --bg:#11151c; --card:#1a2029; --line:#2a3340; --fg:#e6ebf2; --dim:#8b97a8; --ok:#4ade80; --bad:#f87171; --accent:#5b8def; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:760px; margin:0 auto; padding:24px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:14px; margin:0 0 12px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  label { display:block; font-size:13px; margin:10px 0 4px; }
+  input[type=text], input[type=password], input[type=number] {
+    width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px;
+    background:var(--bg); color:var(--fg); font-size:13px;
+  }
+  .row { display:flex; gap:12px; } .row > div { flex:1; }
+  .check { display:flex; align-items:center; gap:8px; margin-top:10px; font-size:13px; }
+  button {
+    padding:8px 16px; border:none; border-radius:6px; font-size:13px; cursor:pointer;
+    background:var(--accent); color:#fff; margin-right:8px;
+  }
+  button.danger { background:#b54848; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); }
+  .actions { display:flex; align-items:center; gap:0; margin-top:4px; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#555; margin-right:6px; }
+  .dot.on { background:var(--ok); } .dot.off { background:var(--bad); }
+  .svc { display:inline-block; margin-right:14px; font-size:13px; }
+  pre {
+    background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px;
+    font-size:12px; overflow:auto; max-height:260px; white-space:pre-wrap; color:#c9d4e3;
+  }
+  .msg { font-size:13px; color:var(--dim); margin-left:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>CodeBridge — Serena + mcpo + frp</h1>
+  <div class="sub">把本机代码库的语义检索/编辑能力，经 REST 网关与 frp 隧道安全暴露给远程客户端</div>
+
+  <section>
+    <h2>基本设置</h2>
+    <label>代码库路径</label>
+    <input type="text" id="project_path" placeholder="D:\projects\my-repo">
+    <div class="row">
+      <div><label>Serena 端口</label><input type="number" id="serena"></div>
+      <div><label>mcpo 端口</label><input type="number" id="mcpo"></div>
+      <div><label>API Key（可留空）</label><input type="password" id="api_key"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>公网隧道 (frp)</h2>
+    <div class="check"><input type="checkbox" id="frp_enabled"> 启用公网穿透</div>
+    <div class="row">
+      <div><label>frps 服务器地址</label><input type="text" id="server_addr"></div>
+      <div><label>frps 端口</label><input type="number" id="server_port"></div>
+      <div><label>Token</label><input type="password" id="token"></div>
+    </div>
+    <div class="row">
+      <div><label>远程端口（tcp 模式）</label><input type="number" id="remote_port"></div>
+      <div><label>STCP 密钥（推荐）</label><input type="password" id="secret_key"></div>
+    </div>
+    <div class="check"><input type="checkbox" id="use_stcp"> 使用 STCP（访客需持密钥，不开公网端口）</div>
+  </section>
+
+  <section>
+    <h2>运行控制</h2>
+    <div class="actions">
+      <button onclick="save()">保存配置</button>
+      <button onclick="ctrl('start')">启动</button>
+      <button class="danger" onclick="ctrl('stop')">停止</button>
+      <button class="ghost" onclick="loadFrpc()">预览 frpc.toml</button>
+      <span class="msg" id="msg"></span>
+    </div>
+    <div style="margin:14px 0 6px" id="status"></div>
+    <pre id="frpc">frpc.toml 预览会显示在这里</pre>
+    <pre id="logs">运行日志会显示在这里</pre>
+  </section>
+</main>
+
+<script>
+const P = ["serena","mcpo"];
+let cfg = {};
+
+async function getConfig(){ const r = await (await fetch('/api/config')).json(); cfg = r.config; fill(r); status(); }
+function fill(r){
+  document.getElementById('project_path').value = cfg.project_path || '';
+  document.getElementById('serena').value = cfg.ports.serena;
+  document.getElementById('mcpo').value = cfg.ports.mcpo;
+  document.getElementById('api_key').value = cfg.api_key || '';
+  const f = cfg.frp;
+  document.getElementById('frp_enabled').checked = f.enabled;
+  document.getElementById('server_addr').value = f.server_addr || '';
+  document.getElementById('server_port').value = f.server_port;
+  document.getElementById('token').value = f.token || '';
+  document.getElementById('remote_port').value = f.remote_port || '';
+  document.getElementById('secret_key').value = f.secret_key || '';
+  document.getElementById('use_stcp').checked = f.use_stcp;
+}
+function collect(){
+  return {
+    project_path: val('project_path'),
+    api_key: val('api_key'),
+    ports: { serena:+val('serena'), mcpo:+val('mcpo'), app: cfg.ports.app },
+    frp: {
+      enabled: id('frp_enabled').checked,
+      server_addr: val('server_addr'),
+      server_port: +val('server_port'),
+      token: val('token'),
+      remote_port: +val('remote_port'),
+      use_stcp: id('use_stcp').checked,
+      secret_key: val('secret_key'),
+    }
+  };
+}
+const val = k => document.getElementById(k).value.trim();
+const id = k => document.getElementById(k);
+
+async function save(){
+  try {
+    const r = await fetch('/api/config', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(collect())});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.status);
+    cfg = j.config; note('已保存');
+  } catch(e){ note('保存失败: ' + e.message); }
+}
+async function ctrl(action){
+  await save();
+  try {
+    const r = await fetch('/api/' + action, {method:'POST'});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.status);
+    renderStatus(j.status); note(action === 'start' ? '已启动' : '已停止');
+  } catch(e){ note('操作失败: ' + e.message); }
+}
+async function status(){
+  try { renderStatus((await (await fetch('/api/status')).json()).status); } catch(e){}
+  setTimeout(status, 4000);
+}
+function renderStatus(s){
+  id('status').innerHTML = ['serena','mcpo','frpc'].map(n => {
+    if (!(n in s)) return '';
+    return `<span class="svc"><span class="dot ${s[n]?'on':'off'}"></span>${n}</span>`;
+  }).join('');
+}
+async function loadFrpc(){
+  id('frpc').textContent = (await (await fetch('/api/preview/frpc')).json()).toml;
+}
+async function pollLogs(){
+  try {
+    const lines = [];
+    for (const n of ['serena','mcpo','frpc']) {
+      const j = await (await fetch('/api/logs/' + n)).json();
+      if (j.lines.length) lines.push('── ' + n + ' ──', ...j.lines.slice(-15));
+    }
+    if (lines.length) id('logs').textContent = lines.join('\n');
+  } catch(e){}
+  setTimeout(pollLogs, 3000);
+}
+function note(t){ id('msg').textContent = t; setTimeout(()=> id('msg').textContent = '', 4000); }
+getConfig(); pollLogs();
+</script>
+</body>
+</html>

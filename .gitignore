@@ -1,0 +1,6 @@
+config.yaml
+frpc.toml
+__pycache__/
+build/
+dist/
+*.spec.bak
