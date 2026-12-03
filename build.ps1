@@ -6,6 +6,7 @@ $ErrorActionPreference = "Stop"
 
 $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
+$ZrokVersion = "2.0.11"
 
 if (-not (Test-Path .venv)) { python -m venv .venv }
 .\.venv\Scripts\pip install -q -r requirements.txt pyinstaller
@@ -26,10 +27,17 @@ if (-not (Test-Path bundled\uv.exe)) {
     Copy-Item "$env:TEMP\uv\uv.exe" bundled\
 }
 
+if (-not (Test-Path bundled\zrok2.exe)) {
+    Write-Host "Downloading zrok v$ZrokVersion ..."
+    Invoke-WebRequest "https://github.com/openziti/zrok/releases/download/v$ZrokVersion/zrok_${ZrokVersion}_windows_amd64.tar.gz" -OutFile "$env:TEMP\zrok.tar.gz"
+    tar -xzf "$env:TEMP\zrok.tar.gz" -C "$env:TEMP" zrok2.exe
+    Copy-Item "$env:TEMP\zrok2.exe" bundled\
+}
+
 .\.venv\Scripts\pyinstaller codebridge.spec --noconfirm
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
-Copy-Item bundled\frpc.exe, bundled\uv.exe dist\CodeBridge\bundled\ -Force
+Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe dist\CodeBridge\bundled\ -Force
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"

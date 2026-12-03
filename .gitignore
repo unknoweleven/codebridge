@@ -11,3 +11,4 @@ dist/
 access.db
 bundled/frpc*
 bundled/uv*
+bundled/zrok2*

@@ -51,7 +51,7 @@ jobs:
           body: |
             便携版 zip:解压后运行 CodeBridge.exe,无需安装任何依赖。
 
-            内含 Python 运行时、全部依赖、uv 与 frpc。
+            内含 Python 运行时、全部依赖、uv、frpc 与 zrok2(隧道 provider 二选一:frp 或 zrok)。
             杀毒软件如报 HackTool(frpc)或 PyInstaller 误报,请参考 README 安全说明。
           files: CodeBridge-portable-v*.zip
           make_latest: true

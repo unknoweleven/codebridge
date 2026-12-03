@@ -64,8 +64,8 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 | 稳定 URL | 天然固定 | 可选固定分享名(unique_names) |
 | 注意 | frpc 可能被杀软误报 | SaaS 免费账户未验证时首次访问会显示防钓鱼页 |
 
-两个 provider 同时启用会被配置校验拒绝。zrok 需把 `zrok2.exe`(≥ v2.0,Release 包内二进制名为
-zrok2)放入 `bundled/`,并在 zrok.io 注册获取账户 token 填入隧道设置。
+两个 provider 同时启用会被配置校验拒绝。便携版 zip 已内含 `zrok2.exe`(构建时自动下载,
+这也是 zip 体积较大的主因);使用 zrok 只需在 zrok.io 注册获取账户 token 填入隧道设置。
 - **诊断报告**:环境信息、uv/frpc 版本、每工程 4 项健康探测(含延迟)、配置安全警告、
   最近错误抽取,一键导出 JSON
 - **访问监控**:每个请求记录时间、真实 IP(PROXY protocol v2)、请求行、状态码、流量、
@@ -106,10 +106,10 @@ FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E
 
 **方式二(本地构建)**:在装有 Python 3.11+ 的 Windows 机器上执行 `./build.ps1`。
 
-构建脚本会自动:下载 `frpc.exe` 和 `uv.exe` 到 `bundled/` → PyInstaller 冻结
+构建脚本会自动:下载 `frpc.exe`、`uv.exe`、`zrok2.exe` 到 `bundled/` → PyInstaller 冻结
 Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
-最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可,**无需安装 Python、uv、frp 或任何依赖**。
+最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可,**无需安装 Python、uv、frp、zrok 或任何依赖**。
 
 ## 杀毒软件报毒说明
 
