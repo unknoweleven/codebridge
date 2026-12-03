@@ -27,6 +27,7 @@ class AddProjectModel(BaseModel):
     path: str
     enabled: bool = True
     api_key: str = ""
+    serena_context: str = ""
     start: bool = True
     ports: dict | None = None
 
@@ -36,6 +37,7 @@ class UpdateProjectModel(BaseModel):
     path: str | None = None
     enabled: bool | None = None
     api_key: str | None = None
+    serena_context: str | None = None
     ports: dict | None = None
 
 
@@ -50,6 +52,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "path": p["path"],
                 "enabled": p.get("enabled", True),
                 "api_key": p.get("api_key", ""),
+                "serena_context": p.get("serena_context", ""),
                 "ports": p["ports"],
                 "endpoints": generators.project_endpoints(
                     cfg, p, zrok_urls=manager.zrok_public_urls()),
@@ -95,6 +98,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             "path": model.path.strip(),
             "enabled": model.enabled,
             "api_key": model.api_key,
+            "serena_context": model.serena_context.strip() or "claude-code",
             "ports": auto_ports(index=len(old["projects"]), overrides=model.ports, frp=old["frp"]),
         }
         new = store.save({**old, "projects": old["projects"] + [project]})
@@ -119,6 +123,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             target["enabled"] = model.enabled
         if model.api_key is not None:
             target["api_key"] = model.api_key
+        if model.serena_context is not None:
+            target["serena_context"] = model.serena_context.strip() or "claude-code"
         if model.ports:
             target["ports"] = {**target["ports"], **model.ports}
         new = store.save(old)

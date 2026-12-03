@@ -73,6 +73,10 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 - **进程守护**:子进程崩溃自动重启(2s/5s/10s 退避);进程树整体终止,无孤儿进程;
   Serena 以经典 `tools` 接口启动(21 个语义编辑工具,兼容所有 agent)
 - **就绪探测**:Serena/mcpo 就绪后才开放网关端口,避免启动竞态
+- **Serena 工具集按工程可配(context)**:每个工程可独立选择 Serena context——
+  `claude-code`(默认,agent 自带文件/终端能力,Serena 只出 21 个语义工具)或
+  `agent`(纯 HTTP agent 无本地工具,Serena 提供文件/终端/语义全套 28 个),以及其余
+  官方 context;更换后仅重启该工程生效
 - **安全**:界面 HTTP Basic Auth(可选)、每工程独立 api_key(MCP/REST 双入口校验)、IP 拉黑
 - **托盘常驻**:关闭窗口不退出,托盘 Show/Quit 管理
 

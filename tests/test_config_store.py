@@ -186,3 +186,31 @@ class TestZrok:
         cfg["zrok"] = {"enabled": True, "api_token": "t", "api_endpoint": "",
                        "unique_names": False}
         assert validate(cfg) == []
+
+
+class TestSerenaContext:
+    def test_migrate_sets_default_context(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        store = ConfigStore()
+        cfg = base_cfg([{"name": "a", "path": "/x", "ports": auto_ports(0)}])
+        store.save(cfg)
+        loaded = store.load()
+        assert loaded["projects"][0]["serena_context"] == "claude-code"
+
+    def test_existing_context_preserved(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        store = ConfigStore()
+        cfg = base_cfg([{"name": "a", "path": "/x", "serena_context": "agent",
+                         "ports": auto_ports(0)}])
+        store.save(cfg)
+        assert store.load()["projects"][0]["serena_context"] == "agent"
+
+    def test_legacy_string_projects_get_context(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        store = ConfigStore()
+        store.save({"projects": ["/x/y"]})
+        loaded = store.load()
+        assert loaded["projects"][0]["serena_context"] == "claude-code"

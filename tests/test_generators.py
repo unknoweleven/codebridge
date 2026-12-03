@@ -180,3 +180,18 @@ class TestParseShareUrl:
     def test_no_url(self):
         from app.tunnel import parse_share_url
         assert parse_share_url("[ERROR] environment not enabled") == ""
+
+
+class TestSerenaContext:
+    def test_default_context_is_claude_code(self):
+        cfg = make_cfg(projects=1)
+        cmd = generators.serena_command(cfg["projects"][0])
+        i = cmd.index("--context")
+        assert cmd[i + 1] == "claude-code"
+
+    def test_explicit_context_passthrough(self):
+        cfg = make_cfg(projects=1)
+        cfg["projects"][0]["serena_context"] = "agent"
+        cmd = generators.serena_command(cfg["projects"][0])
+        i = cmd.index("--context")
+        assert cmd[i + 1] == "agent"

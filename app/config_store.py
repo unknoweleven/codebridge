@@ -13,6 +13,7 @@ from .paths import base_dir
 CONFIG_FILE = base_dir() / "config.yaml"
 
 PROJECT_PORT_KEYS = ("serena", "mcpo_internal", "gw_mcp", "gw_rest", "remote_mcp", "remote_rest")
+DEFAULT_SERENA_CONTEXT = "claude-code"
 
 DEFAULTS: dict[str, Any] = {
     "projects": [],
@@ -115,6 +116,7 @@ def _migrate(data: dict) -> dict:
                 "path": path,
                 "enabled": True,
                 "api_key": legacy_api_key if i == 0 else "",
+                "serena_context": DEFAULT_SERENA_CONTEXT,
                 "ports": auto_ports(i, overrides, data["frp"]),
             })
         data["projects"] = new_projects
@@ -123,6 +125,8 @@ def _migrate(data: dict) -> dict:
             proj.setdefault("name", _norm_name(proj.get("path", ""), i))
             proj.setdefault("enabled", True)
             proj.setdefault("api_key", "")
+            if not proj.get("serena_context"):
+                proj["serena_context"] = DEFAULT_SERENA_CONTEXT
             merged_ports = auto_ports(i, proj.get("ports"), data["frp"])
             for key in PROJECT_PORT_KEYS:
                 if proj.get("ports", {}).get(key):

@@ -247,3 +247,13 @@ class TestMisc:
         assert r.status_code == 200
         body = r.json()
         assert "projects_health" in body and "config_warnings" in body
+
+
+class TestSerenaContextEndpoint:
+    def test_add_with_context_and_update(self, client):
+        r = client.post("/api/projects", json=sample_body())
+        assert r.json()["projects"][0]["serena_context"] == "claude-code"
+        r = client.put("/api/projects", json={"name": "projA", "serena_context": "agent"})
+        assert r.json()["projects"][0]["serena_context"] == "agent"
+        cfg = client.get("/api/config").json()["config"]
+        assert cfg["projects"][0]["serena_context"] == "agent"

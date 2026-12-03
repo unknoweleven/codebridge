@@ -4,7 +4,7 @@ import shlex
 import sys
 
 from . import paths
-from .config_store import CONFIG_FILE, slugify
+from .config_store import CONFIG_FILE, DEFAULT_SERENA_CONTEXT, slugify
 
 
 def uv_prefix() -> list[str]:
@@ -21,7 +21,7 @@ def serena_command(project: dict) -> list[str]:
         "serena",
         "start-mcp-server",
         "--context",
-        "ide-assistant",
+        project.get("serena_context") or DEFAULT_SERENA_CONTEXT,
         "--agent-interface",
         "tools",
         "--transport",

@@ -149,6 +149,8 @@
     <input type="text" id="np_path" placeholder="D:\projects\my-repo">
     <label>API Key（保护该工程的 REST 访问，可留空）</label>
     <input type="text" id="np_key">
+    <label>Serena 工具集（context）</label>
+    <select id="np_context"></select>
     <div class="check"><input type="checkbox" id="np_start" checked><span>添加后立即启动</span></div>
     <div class="hint" style="margin-top:8px">端口将按顺序自动分配（Serena 9121+、mcpo 8200+、网关 9201+/8123+、隧道 19201+/18123+），可在添加后修改。</div>
     <div class="foot">
@@ -173,6 +175,9 @@
       <div><label>隧道远端 MCP 端口</label><input type="number" id="pt_rmcp"></div>
       <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
     </div>
+    <label>Serena 工具集（context）</label>
+    <select id="pt_context"></select>
+    <div class="hint" id="ctx_hint"></div>
     <div class="hint">保存后仅重启该工程，其他工程不受影响。</div>
     <div class="foot">
       <button class="ghost" onclick="closeModal('m_ports')">取消</button>
@@ -465,10 +470,29 @@ async function stopAll() {
   refreshStatus();
 }
 
+const SERENA_CONTEXTS = [
+  ["claude-code", "claude-code（默认，推荐）— agent 自带文件/终端能力，Serena 只出 21 个语义工具"],
+  ["agent", "agent — 纯 HTTP agent 无本地工具，Serena 提供文件/终端/语义全套"],
+  ["codex", "codex — Codex CLI"],
+  ["desktop-app", "desktop-app — 桌面对话类应用"],
+  ["oaicompat-agent", "oaicompat-agent — OpenAI 兼容接口的 agent"],
+  ["vscode", "vscode — VSCode 系 agent"],
+  ["ide", "ide — IDE 内置 agent"],
+  ["junie", "junie"], ["grok", "grok"], ["chatgpt", "chatgpt"], ["antigravity", "antigravity"],
+  ["copilot-cli", "copilot-cli"], ["zcode", "zcode"], ["codebuddy", "codebuddy"],
+  ["jb-ai-assistant", "jb-ai-assistant"], ["jb-copilot-plugin", "jb-copilot-plugin"],
+];
+
+function fillContextSelect(sel, current) {
+  sel.innerHTML = SERENA_CONTEXTS.map(([v, label]) =>
+    `<option value="${v}" ${v === (current || "claude-code") ? "selected" : ""}>${label}</option>`).join("");
+}
+
 function openAdd() {
   $("np_name").value = "";
   $("np_path").value = "";
   $("np_key").value = "";
+  fillContextSelect($("np_context"), "claude-code");
   $("np_start").checked = true;
   openModal("m_add");
   $("np_name").focus();
@@ -479,6 +503,7 @@ async function submitAdd() {
     name: $("np_name").value.trim(),
     path: $("np_path").value.trim(),
     api_key: $("np_key").value.trim(),
+    serena_context: $("np_context").value,
     start: $("np_start").checked,
   };
   if (!body.name || !body.path) { toast("名称和路径必填"); return; }
@@ -524,6 +549,9 @@ function openPorts(name) {
   $("pt_gwrest").value = p.ports.gw_rest;
   $("pt_rmcp").value = p.ports.remote_mcp;
   $("pt_rrest").value = p.ports.remote_rest;
+  fillContextSelect($("pt_context"), p.serena_context || "claude-code");
+  $("ctx_hint").textContent = "当前工具集：" + (p.serena_context || "claude-code") +
+    "；更换后保存即重启该工程生效。";
   openModal("m_ports");
 }
 
@@ -538,7 +566,7 @@ async function submitPorts() {
     remote_rest: parseInt($("pt_rrest").value),
   };
   try {
-    await jput("/api/projects", { name: project, ports });
+    await jput("/api/projects", { name: project, ports, serena_context: $("pt_context").value });
     closeModal("m_ports");
     await loadConfig();
     refreshStatus();
