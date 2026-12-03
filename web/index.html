@@ -87,6 +87,25 @@
   </section>
 
   <section>
+    <h2>诊断与访问</h2>
+    <div class="actions">
+      <button class="ghost" onclick="diag()">诊断报告</button>
+      <button class="ghost" onclick="exportDiag()">导出诊断</button>
+      <button class="ghost" onclick="showAccess()">访问记录</button>
+      <button class="danger small" onclick="clearAccess()">清空记录</button>
+      <span class="msg" id="msg2"></span>
+    </div>
+    <pre id="diag">诊断报告会显示在这里</pre>
+    <pre id="access">访问记录会显示在这里</pre>
+    <div style="margin-top:10px; font-size:13px; color:var(--dim)">IP 管控</div>
+    <div class="row">
+      <div style="flex:2"><input type="text" id="block_ip" placeholder="1.2.3.4"></div>
+      <div style="flex:0"><button onclick="blockIp()">拉黑</button></div>
+    </div>
+    <div id="blocked" style="font-size:13px; margin-top:8px"></div>
+  </section>
+
+  <section>
     <h2>运行控制</h2>
     <div class="actions">
       <button onclick="save()">保存配置</button>
@@ -214,6 +233,60 @@ async function tunnelStatus(){
   const j = await (await fetch('/api/tunnel')).json();
   id('report').textContent = `隧道连接: ${j.running ? '✓ 运行中' : j.ok ? '未运行' : '✗ 查询失败'}\n\n` + j.output;
 }
+async function diag(){
+  id('diag').textContent = '收集诊断信息...';
+  const j = await (await fetch('/api/diagnostics')).json();
+  lastDiag = j;
+  id('diag').textContent =
+    `生成时间: ${j.generated_at}\n` +
+    `CodeBridge v${j.environment.codebridge} | Python ${j.environment.python}\n` +
+    `${j.environment.platform}\n` +
+    `uv:   ${j.tools.uv}\nfrpc: ${j.tools.frpc}\n` +
+    `进程: ${JSON.stringify(j.processes)}\n` +
+    Object.entries(j.health).map(([n, h]) =>
+      `${n}: ${h.ok ? '✓ ' + h.ms + 'ms' : '✗ ' + (h.error || '不可达')}`).join('\n') +
+    (j.config_warnings.length ? '\n\n⚠ 配置警告:\n' + j.config_warnings.map(w => '  - ' + w).join('\n') : '\n\n配置警告: 无') +
+    (j.recent_errors.length ? '\n\n最近错误:\n' + j.recent_errors.map(e => '  ' + e).join('\n') : '\n\n最近错误: 无');
+}
+let lastDiag = null;
+function exportDiag(){
+  if (!lastDiag) return note2('请先点击诊断报告');
+  const blob = new Blob([JSON.stringify(lastDiag, null, 2)], {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'codebridge-diagnostics.json'; a.click();
+}
+async function showAccess(){
+  const j = await (await fetch('/api/access?limit=50')).json();
+  id('access').textContent =
+    `总访问 ${j.total} 次 | 24h 内 ${j.today} 次\n` +
+    (j.top_ips.length ? '来源 TOP: ' + j.top_ips.map(t => `${t.ip}(${t.count})`).join(', ') + '\n' : '') +
+    (j.blocked_ips.length ? '已拉黑: ' + j.blocked_ips.join(', ') + '\n' : '') +
+    '\n' + (j.rows.length ? j.rows.map(r =>
+      `${new Date(r.ts*1000).toLocaleString()}  ${r.blocked ? '[已拦截] ' : ''}${r.ip}  ${r.request_line || '(无请求行)'}  ${r.status_line || ''}  ↑${r.bytes_in}B ↓${r.bytes_out}B ${r.duration_ms}ms`
+    ).join('\n') : '(暂无记录)');
+  renderBlocked(j.blocked_ips);
+}
+async function clearAccess(){
+  await fetch('/api/access/clear', {method:'POST'});
+  showAccess(); note2('已清空');
+}
+function renderBlocked(list){
+  id('blocked').innerHTML = list.length
+    ? list.map(ip => `<span class="badge" style="background:#b54848; margin-right:6px">${ip}
+        <a href="javascript:void(0)" onclick="unblockIp('${ip}')" style="color:#fff">✕</a></span>`).join('')
+    : '<span style="color:var(--dim)">无拉黑 IP</span>';
+}
+async function blockIp(){
+  const ip = val('block_ip'); if (!ip) return note2('请填写 IP');
+  await fetch('/api/access/block', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path: ip})});
+  id('block_ip').value = ''; showAccess(); note2('已拉黑');
+}
+async function unblockIp(ip){
+  await fetch('/api/access/unblock', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path: ip})});
+  showAccess(); note2('已解除');
+}
+function note2(t){ id('msg2').textContent = t; setTimeout(()=> id('msg2').textContent = '', 4000); }
 async function pollLogs(){
   try {
     const lines = [];

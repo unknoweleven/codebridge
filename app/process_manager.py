@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import collections
+import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -12,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import generators, paths
+from .gateway import Gateway
 
 LOG_LINES = 500
 RESTART_DELAYS = [2, 5, 10]
@@ -68,6 +71,7 @@ class ManagedProcess:
             encoding="utf-8",
             errors="replace",
             creationflags=creationflags,
+            start_new_session=(sys.platform != "win32"),
         )
         threading.Thread(target=self._drain, daemon=True).start()
         self.log(f"[codebridge] started pid={self.proc.pid}: {shlex.join(self.cmd)}")
@@ -76,13 +80,24 @@ class ManagedProcess:
         with self.lock:
             self._stopping.set()
             if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
+                self._kill_tree()
                 try:
                     self.proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
             self.proc = None
             self.log("[codebridge] stopped")
+
+    def _kill_tree(self) -> None:
+        pid = self.proc.pid
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            try:
+                os.killpg(os.getpgid(pid), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                self.proc.terminate()
 
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
@@ -140,6 +155,8 @@ class ProcessManager:
         self._procs: dict[str, ManagedProcess] = {}
         self._lock = threading.Lock()
         self._last_ready: dict[str, bool] = {}
+        self.gateway: Gateway | None = None
+        self.blocked_ips: set[str] = set()
 
     def start_all(self, cfg: dict) -> None:
         with self._lock:
@@ -173,13 +190,36 @@ class ProcessManager:
             f"[codebridge] serena ready: {ready}" + ("" if ready else " (starting mcpo anyway)")
         )
         self._procs["mcpo"].start()
+        mcpo_ready = wait_http_ready(
+            f"http://127.0.0.1:{cfg['ports'].get('mcpo_internal', 8124)}/docs", timeout=60
+        )
+        self._last_ready["mcpo"] = mcpo_ready
+        self._procs["mcpo"].log(f"[codebridge] mcpo ready: {mcpo_ready}")
         if "frpc" in self._procs:
             self._procs["frpc"].start()
+        self._start_gateway(cfg)
+
+    def _start_gateway(self, cfg: dict) -> None:
+        if self.gateway:
+            self.gateway.stop()
+        self.blocked_ips = set(cfg.get("blocked_ips", []))
+        self.gateway = Gateway(
+            listen_port=cfg["ports"]["mcpo"],
+            target_port=cfg["ports"].get("mcpo_internal", 8124),
+            blocked_ips=self.blocked_ips,
+        )
+        self.gateway.start()
+        if not self.gateway.running:
+            for proc in self._procs.values():
+                proc.log(f"[codebridge] gateway: {self.gateway.error or 'failed to start'}")
 
     def stop_all(self) -> None:
         with self._lock:
             for name in reversed(self.ORDER):
                 self._stop_locked(name)
+        if self.gateway:
+            self.gateway.stop()
+            self.gateway = None
 
     def _stop_locked(self, name: str) -> None:
         proc = self._procs.pop(name, None)

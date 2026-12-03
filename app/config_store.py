@@ -13,10 +13,11 @@ DEFAULTS: dict[str, Any] = {
     "projects": [],
     "active_project": "",
     "project_path": "",
-    "ports": {"serena": 9121, "mcpo": 8123, "app": 8300},
+    "ports": {"serena": 9121, "mcpo": 8123, "mcpo_internal": 8124, "app": 8300},
     "api_key": "",
     "ui_password": "",
     "auto_restart": True,
+    "blocked_ips": [],
     "frp": {
         "enabled": False,
         "server_addr": "",
@@ -25,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
         "remote_port": 0,
         "use_stcp": False,
         "secret_key": "",
+        "proxy_protocol": True,
     },
 }
 

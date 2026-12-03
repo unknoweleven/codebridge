@@ -34,7 +34,8 @@ def serena_command(cfg: dict) -> list[str]:
 
 def mcpo_command(cfg: dict) -> list[str]:
     serena_url = f"http://127.0.0.1:{cfg['ports']['serena']}/mcp"
-    cmd = [*uv_prefix(), "mcpo", "--port", str(cfg["ports"]["mcpo"])]
+    internal_port = cfg["ports"].get("mcpo_internal", 8124)
+    cmd = [*uv_prefix(), "mcpo", "--port", str(internal_port), "--server-type", "streamable_http"]
     if cfg.get("api_key"):
         cmd += ["--api-key", cfg["api_key"]]
     cmd += ["--", serena_url]
@@ -60,6 +61,8 @@ def render_frpc_toml(cfg: dict) -> str:
     ]
     if frp.get("token"):
         lines.append(f'auth.token = "{frp["token"]}"')
+    if frp.get("proxy_protocol", True):
+        lines.append('transport.proxyProtocolVersion = "v2"')
 
     lines.append("")
     lines.append('[[proxies]]')

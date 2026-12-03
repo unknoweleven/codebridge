@@ -6,6 +6,8 @@ from pydantic import BaseModel
 from . import generators
 from .checks import run_checks
 from .config_store import ConfigStore
+from .diagnostics import collect as collect_diagnostics
+from .gateway import clear_access_log, query_access
 from .process_manager import ProcessManager
 from .tunnel import frpc_status
 from .version import __version__
@@ -115,6 +117,45 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/tunnel")
     def tunnel() -> dict:
         return frpc_status(store.load())
+
+    @router.get("/diagnostics")
+    def diagnostics() -> dict:
+        return collect_diagnostics(store, manager)
+
+    @router.get("/access")
+    def access(limit: int = 100) -> dict:
+        data = query_access(min(limit, 500))
+        cfg = store.load()
+        data["blocked_ips"] = cfg.get("blocked_ips", [])
+        return data
+
+    @router.post("/access/block")
+    def block_ip(model: PathModel) -> dict:
+        ip = model.path.strip()
+        if not ip:
+            raise HTTPException(400, "ip is required")
+        cfg = store.load()
+        if ip not in cfg["blocked_ips"]:
+            cfg["blocked_ips"].append(ip)
+        store.save(cfg)
+        if manager.gateway:
+            manager.blocked_ips.add(ip)
+        return {"blocked_ips": cfg["blocked_ips"]}
+
+    @router.post("/access/unblock")
+    def unblock_ip(model: PathModel) -> dict:
+        cfg = store.load()
+        if model.path in cfg["blocked_ips"]:
+            cfg["blocked_ips"].remove(model.path)
+        store.save(cfg)
+        if manager.gateway:
+            manager.blocked_ips.discard(model.path)
+        return {"blocked_ips": cfg["blocked_ips"]}
+
+    @router.post("/access/clear")
+    def clear_access() -> dict:
+        clear_access_log()
+        return {"cleared": True}
 
     @router.get("/preview/frpc")
     def preview_frpc() -> dict:

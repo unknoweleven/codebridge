@@ -9,15 +9,25 @@
 调用链：
 
 ```
-远程客户端 → frps → frpc 隧道 → mcpo (REST + Swagger) → Serena (MCP) → 本地代码库
+远程客户端 → frps → frpc 隧道 → CodeBridge 访问网关 (记录/管控) → mcpo (REST + Swagger) → Serena (MCP) → 本地代码库
 ```
+
+mcpo 运行在内部端口（默认 8124），对外端口（默认 8123）由 CodeBridge 的访问网关监听：
+每个请求记录时间、来源 IP、请求行、状态码、流量与耗时（SQLite），界面可查看访问记录、
+按 IP 拉黑。frp 默认启用 PROXY protocol v2，网关可解析出访客的真实公网 IP。
 
 ## 功能
 
-- 配置界面：代码库路径、端口、API Key、frp 服务器/token、TCP/STCP 模式
-- 一键启动/停止三个子进程，实时状态灯与日志
-- 动态生成 `frpc.toml`（保存配置即可预览）
-- STCP 模式：不在公网开端口，访客需持 secretKey，安全性更高
+- 配置界面：多代码库管理、端口、API Key、frp 服务器/token、TCP/STCP 模式
+- 一键启动/停止，实时状态灯与日志；子进程崩溃自动重启（2s/5s/10s 退避）
+- Serena/mcpo 就绪探测后再开放对外端口，避免启动竞态
+- 动态生成 `frpc.toml`（含 PROXY protocol v2，支持 TCP/STCP）
+- **诊断报告**：环境信息、uv/frpc 版本、组件健康探测（含延迟）、配置安全警告、
+  最近错误抽取，一键导出 JSON
+- **访问监控**：访客真实 IP、请求行、状态码、流量、耗时全部入库；界面展示
+  访问记录 / 来源 TOP / 24h 统计，支持 IP 拉黑与解封
+- **界面访问控制**：设置密码后启用 HTTP Basic Auth（浏览器自动弹登录框）
+- **托盘常驻**：关闭窗口不退出，托盘 Show/Quit 管理
 
 ## 开发运行
 
