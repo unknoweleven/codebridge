@@ -30,15 +30,18 @@ python -m app.main --headless # 无界面，浏览器访问 http://127.0.0.1:830
 源码运行需要：已安装 [uv](https://docs.astral.sh/uv/)（用于拉起 serena 和 mcpo）；
 便携版 zip 无此要求（构建时已内嵌 uv 与 frpc）。
 
-## 打包（便携版 zip，无安装器）
+## 获取便携版 zip
 
-在 Windows 构建机上执行一次：
+**方式一（推荐，本地零环境）：云端构建**
 
-```powershell
-.\build.ps1
-```
+打开仓库的 [Actions](https://github.com/unknoweleven/codebridge/actions) 页面 →
+选择 **build-portable** 工作流 → **Run workflow** → 构建完成后在该次运行页面的
+Artifacts 区域下载 `CodeBridge-portable`（即 zip）。
+打 `v*` 标签推送时也会自动构建。
 
-脚本会自动：创建虚拟环境 → 下载 `frpc.exe` 和 `uv.exe` 到 `bundled/` → PyInstaller 冻结
+**方式二（本地构建）**：在装有 Python 3.11+ 的 Windows 机器上执行 `./build.ps1`。
+
+构建脚本会自动：下载 `frpc.exe` 和 `uv.exe` 到 `bundled/` → PyInstaller 冻结
 Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
 最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可，**无需安装 Python、uv、frp 或任何依赖**。
