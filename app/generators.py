@@ -54,6 +54,50 @@ def frpc_command(cfg: dict) -> list[str]:
     return [frpc, "-c", str(CONFIG_FILE.parent / "frpc.toml")]
 
 
+def tunnel_provider(cfg: dict) -> str | None:
+    if cfg["frp"].get("enabled"):
+        return "frp"
+    if cfg["zrok"].get("enabled"):
+        return "zrok"
+    return None
+
+
+def zrok_binary() -> list[str]:
+    return paths.bundled("zrok2.exe" if sys.platform == "win32" else "zrok2")
+
+
+def zrok_share_name(cfg: dict, project: dict, kind: str) -> str:
+    return f"cb-{slugify(project['name'])}-{kind}"
+
+
+def zrok_share_command(cfg: dict, project: dict, kind: str) -> list[str]:
+    port_key = "gw_mcp" if kind == "mcp" else "gw_rest"
+    cmd = [
+        str(zrok_binary()),
+        "share",
+        "public",
+        "--headless",
+        f"http://127.0.0.1:{project['ports'][port_key]}",
+    ]
+    if cfg["zrok"].get("unique_names"):
+        cmd += ["-n", f"public:{zrok_share_name(cfg, project, kind)}"]
+    return cmd
+
+
+def zrok_signature(cfg: dict) -> str:
+    z = cfg["zrok"]
+    parts = [
+        "enabled" if z.get("enabled") else "off",
+        z.get("api_endpoint", ""),
+        "named" if z.get("unique_names") else "ephemeral",
+    ]
+    for proj in cfg["projects"]:
+        if proj.get("enabled", True):
+            ports = proj["ports"]
+            parts.append(f"{proj['name']}:{ports['gw_mcp']}:{ports['gw_rest']}")
+    return "|".join(parts)
+
+
 def render_frpc_toml(cfg: dict) -> str:
     frp = cfg["frp"]
     lines = [
@@ -93,7 +137,17 @@ def write_frpc_toml(cfg: dict) -> str:
     return content
 
 
-def project_endpoints(cfg: dict, project: dict) -> dict:
+def project_endpoints(cfg: dict, project: dict, zrok_urls: dict | None = None) -> dict:
+    if tunnel_provider(cfg) == "zrok":
+        urls = (zrok_urls or {}).get(project["name"], {})
+        mcp_url = urls.get("mcp", "")
+        rest_url = urls.get("rest", "")
+        return {
+            "mcp": f"{mcp_url}/mcp" if mcp_url else "",
+            "rest": rest_url,
+            "docs": f"{rest_url}/docs" if rest_url else "",
+            "via_tunnel": bool(mcp_url or rest_url),
+        }
     frp = cfg["frp"]
     public = bool(frp.get("enabled") and frp.get("server_addr"))
     host = frp["server_addr"] if public else "127.0.0.1"

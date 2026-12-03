@@ -4,12 +4,15 @@ from app import generators
 from app.config_store import auto_ports, slugify
 
 
-def make_cfg(projects=2, frp=None, enabled=True):
+def make_cfg(projects=2, frp=None, enabled=True, zrok=None):
     frp_cfg = {"enabled": False, "server_addr": "", "server_port": 7000,
                "token": "", "proxy_protocol": True,
                "remote_base_mcp": 19201, "remote_base_rest": 18123}
     if frp:
         frp_cfg.update(frp)
+    zrok_cfg = {"enabled": False, "api_token": "", "api_endpoint": "", "unique_names": False}
+    if zrok:
+        zrok_cfg.update(zrok)
     projs = []
     for i in range(projects):
         projs.append({
@@ -19,7 +22,7 @@ def make_cfg(projects=2, frp=None, enabled=True):
             "api_key": f"key{i}" if i == 0 else "",
             "ports": auto_ports(i),
         })
-    return {"projects": projs, "ports": {"app": 8300}, "frp": frp_cfg,
+    return {"projects": projs, "ports": {"app": 8300}, "frp": frp_cfg, "zrok": zrok_cfg,
             "security": {"ui_password": "", "blocked_ips": []}}
 
 
@@ -111,3 +114,69 @@ class TestEndpoints:
         assert ep["mcp"] == "http://vps.example.com:19202/mcp"
         assert ep["rest"] == "http://vps.example.com:18124"
         assert ep["via_tunnel"] is True
+
+
+class TestTunnelProvider:
+    def test_none_when_both_disabled(self):
+        assert generators.tunnel_provider(make_cfg()) is None
+
+    def test_frp_wins_when_enabled(self):
+        cfg = make_cfg(frp={"enabled": True}, zrok={"enabled": True})
+        assert generators.tunnel_provider(cfg) == "frp"
+
+    def test_zrok_when_only_zrok(self):
+        cfg = make_cfg(zrok={"enabled": True})
+        assert generators.tunnel_provider(cfg) == "zrok"
+
+
+class TestZrokShareCommand:
+    def test_ephemeral_share_command(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True})
+        cmd = generators.zrok_share_command(cfg, cfg["projects"][0], "mcp")
+        assert cmd[1:4] == ["share", "public", "--headless"]
+        assert cmd[4] == "http://127.0.0.1:9201"
+        assert "-n" not in cmd
+
+    def test_named_share_command(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True, "unique_names": True})
+        cmd = generators.zrok_share_command(cfg, cfg["projects"][0], "rest")
+        assert cmd[4] == "http://127.0.0.1:8123"
+        assert cmd[-2:] == ["-n", "public:cb-proj0-rest"]
+
+    def test_signature_changes_with_gw_port(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True})
+        before = generators.zrok_signature(cfg)
+        cfg["projects"][0]["ports"]["gw_mcp"] = 9301
+        assert generators.zrok_signature(cfg) != before
+
+
+class TestZrokEndpoints:
+    def test_endpoints_from_share_urls(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True})
+        urls = {"proj0": {"mcp": "https://abc.share.zrok.io", "rest": "https://abc.share.zrok.io"}}
+        ep = generators.project_endpoints(cfg, cfg["projects"][0], zrok_urls=urls)
+        assert ep["mcp"] == "https://abc.share.zrok.io/mcp"
+        assert ep["rest"] == "https://abc.share.zrok.io"
+        assert ep["docs"] == "https://abc.share.zrok.io/docs"
+        assert ep["via_tunnel"] is True
+
+    def test_endpoints_empty_before_url_known(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True})
+        ep = generators.project_endpoints(cfg, cfg["projects"][0], zrok_urls={})
+        assert ep["mcp"] == "" and ep["rest"] == "" and ep["docs"] == ""
+        assert ep["via_tunnel"] is False
+
+
+class TestParseShareUrl:
+    def test_frontend_endpoint_format(self):
+        from app.tunnel import parse_share_url
+        text = 'token:"zje5x8p0k9pi"\nfrontendEndpoints:"https://zje5x8p0k9pi.share.zrok.io"\n'
+        assert parse_share_url(text) == "https://zje5x8p0k9pi.share.zrok.io"
+
+    def test_fallback_generic_url(self):
+        from app.tunnel import parse_share_url
+        assert parse_share_url("share url: https://myname.example.com ready") == "https://myname.example.com"
+
+    def test_no_url(self):
+        from app.tunnel import parse_share_url
+        assert parse_share_url("[ERROR] environment not enabled") == ""

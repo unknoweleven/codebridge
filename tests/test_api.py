@@ -45,6 +45,15 @@ class FakeManager:
     def _sync_frpc(self, cfg):
         self._log("sync_frpc", n=len(cfg["projects"]))
 
+    def _sync_tunnel(self, cfg):
+        self._log("sync_tunnel", n=len(cfg["projects"]))
+
+    def zrok_public_urls(self):
+        return {"projA": {"mcp": "https://abc.share.zrok.io", "rest": "https://abc.share.zrok.io"}}
+
+    def tunnel_running(self):
+        return False
+
     def start_all(self, cfg):
         self._log("start_all")
         for p in cfg["projects"]:
@@ -94,7 +103,7 @@ class TestProjectCrud:
         assert p["endpoints"]["mcp"] == "http://127.0.0.1:9201/mcp"
         assert p["status"]["serena"] is True
         assert ("start_project", {"name": "projA"}) in client.manager.calls
-        assert ("sync_frpc", {"n": 1}) in client.manager.calls
+        assert ("sync_tunnel", {"n": 1}) in client.manager.calls
 
     def test_add_duplicate_name_409(self, client):
         client.post("/api/projects", json=sample_body())
@@ -133,7 +142,7 @@ class TestProjectCrud:
         assert r.status_code == 200
         assert r.json()["projects"] == []
         assert ("stop_project", {"name": "a"}) in client.manager.calls
-        assert ("sync_frpc", {"n": 0}) in client.manager.calls
+        assert ("sync_tunnel", {"n": 0}) in client.manager.calls
 
     def test_delete_missing_404(self, client):
         assert client.request("DELETE", "/api/projects",

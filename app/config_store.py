@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import re
 import threading
@@ -26,6 +27,12 @@ DEFAULTS: dict[str, Any] = {
         "remote_base_mcp": 19201,
         "remote_base_rest": 18123,
     },
+    "zrok": {
+        "enabled": False,
+        "api_token": "",
+        "api_endpoint": "",
+        "unique_names": False,
+    },
     "security": {"ui_password": "", "blocked_ips": []},
 }
 
@@ -49,6 +56,9 @@ def auto_ports(index: int, overrides: dict | None = None, frp: dict | None = Non
 def validate(cfg: dict) -> list[str]:
     errors: list[str] = []
     frp = cfg["frp"]
+    zrok = cfg["zrok"]
+    if frp.get("enabled") and zrok.get("enabled"):
+        errors.append("frp and zrok tunnels are both enabled; enable only one")
     seen_local: dict[int, str] = {cfg["ports"]["app"]: "app"}
     seen_remote: dict[int, str] = {}
     names: set[str] = set()
@@ -130,7 +140,7 @@ def _migrate(data: dict) -> dict:
 
 
 def _merge(base: dict, override: dict) -> dict:
-    out = dict(base)
+    out = copy.deepcopy(base)
     for key, value in (override or {}).items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
             out[key] = _merge(out[key], value)

@@ -4,7 +4,7 @@
 
 - [Serena](https://github.com/oraios/serena) — 基于 LSP 的语义检索/编辑 MCP 服务器(能力层)
 - [mcpo](https://github.com/open-webui/mcpo) — 把 MCP 转成 REST/OpenAPI 网关(协议层)
-- [frp](https://github.com/fatedier/frp) — 内网穿透,把本地服务暴露到公网(网络层)
+- [frp](https://github.com/fatedier/frp) / [zrok](https://github.com/openziti/zrok) — 公网隧道(网络层,二选一,可插拔)
 
 ## 多工程模型(端口路由)
 
@@ -15,7 +15,8 @@
 工程 i ── 网关 ──┤
                 └─ REST 入口(gw_rest) ─→ mcpo(内部 8200+i)──→ Serena
                           │
-frp(机器级,单进程)←──────┘   每工程两条 tcp proxy → frps 远端端口
+隧道层(机器级,可插拔)←──────┘   frp:单 frpc 进程,每工程两条 tcp proxy
+                                      zrok:每工程两个 zrok2 share,输出公网 URL
 ```
 
 - 能接入 MCP 的 agent → 用 **MCP 入口**(过访问网关直连 Serena)
@@ -36,7 +37,8 @@ frp(机器级,单进程)←──────┘   每工程两条 tcp proxy →
 调用链(隧道启用时):
 
 ```
-远程 agent → frps:host:19201+i → frpc 隧道 → 访问网关(真实 IP 记录/拉黑) → Serena / mcpo
+frp:  远程 agent → frps:host:19201+i → frpc 隧道 → 访问网关(PROXY v2 真实 IP) → Serena / mcpo
+zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问网关(XFF 真实 IP) → Serena / mcpo
 ```
 
 ## 功能
@@ -47,8 +49,23 @@ frp(机器级,单进程)←──────┘   每工程两条 tcp proxy →
   客户端经隧道直达 Serena 不再被 DNS-rebinding 防护拒绝(v0.4.x 的 421 已修复)
 - **双入口统一鉴权**:设置 api_key 后 MCP 与 REST 入口都要求
   `Authorization: Bearer <api_key>`(或 `X-API-Key`),MCP 入口不再裸奔
-- **配置生效语义**:改某工程只重启该工程;改 frp 只重启 frpc;删工程自动停进程并同步 frpc
+- **配置生效语义**:改某工程只重启该工程;改隧道设置只同步 frpc/zrok;删工程自动停进程并同步隧道
 - **端口自动分配与冲突校验**:本地端口与远端端口分开检查
+
+### 隧道 provider 二选一
+
+| | frp | zrok |
+|---|---|---|
+| 许可 | Apache-2.0,全开源 | Apache-2.0,全开源 |
+| 需要 VPS | 需自备 frps | 官方 SaaS 免费,或完全自托管 |
+| 远程入口 | 固定 IP:端口(remote_mcp/remote_rest) | 公网 HTTPS URL(启动后自动解析并显示) |
+| 真实访客 IP | PROXY protocol v2 | X-Forwarded-For(网关仅信任回环对端的 XFF) |
+| 多工程 | 单 frpc,N×2 条 proxy | 每工程 2 个 share 进程,随工程启停 |
+| 稳定 URL | 天然固定 | 可选固定分享名(unique_names) |
+| 注意 | frpc 可能被杀软误报 | SaaS 免费账户未验证时首次访问会显示防钓鱼页 |
+
+两个 provider 同时启用会被配置校验拒绝。zrok 需把 `zrok2.exe`(≥ v2.0,Release 包内二进制名为
+zrok2)放入 `bundled/`,并在 zrok.io 注册获取账户 token 填入隧道设置。
 - **诊断报告**:环境信息、uv/frpc 版本、每工程 4 项健康探测(含延迟)、配置安全警告、
   最近错误抽取,一键导出 JSON
 - **访问监控**:每个请求记录时间、真实 IP(PROXY protocol v2)、请求行、状态码、流量、
@@ -73,7 +90,7 @@ python -m app.main --headless # 无界面,浏览器访问 http://127.0.0.1:8300
 ## 测试
 
 ```bash
-python -m pytest tests -q                       # 56 项单测(配置/生成器/网关 Host 重写与鉴权/API)
+python -m pytest tests -q                       # 72 项单测(配置/生成器/隧道 provider/网关鉴权与 XFF/API)
 python tests/e2e_multi_project.py               # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
 FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E2E(全程回环,含 PROXY v2 真实 IP)
 ```
@@ -109,5 +126,5 @@ Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
 - 给每个工程设置强 `api_key`(设置后 MCP/REST 两个入口都会校验;MCP 客户端
   配置请求头 `Authorization: Bearer <api_key>` 即可)
-- 使用自己可信的 frps 服务器,frps 侧启用 TLS 更佳
+- 使用自己可信的 frps 服务器,frps 侧启用 TLS 更佳;zrok 自托管可完全摆脱第三方
 - 定期查看访问记录,异常 IP 及时拉黑

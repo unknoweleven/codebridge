@@ -274,6 +274,17 @@ class Gateway:
         method = request_line.split(" ", 1)[0] if request_line else ""
         bytes_in = len(head_full)
 
+        if real_ip is None and peer and peer[0] in ("127.0.0.1", "::1"):
+            xff = headers.get("x-forwarded-for", "")
+            candidate = xff.split(",")[0].strip() if xff else ""
+            if candidate:
+                ip = candidate
+            if ip in self.blocked:
+                _record(self.project, ip, request_line, "", bytes_in, 0,
+                        int((time.time() - started) * 1000), True)
+                client_writer.close()
+                return
+
         if "chunked" in headers.get("transfer-encoding", "").lower():
             client_writer.write(self._plain_response("HTTP/1.1 400 Bad Request"))
             try:

@@ -51,7 +51,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "enabled": p.get("enabled", True),
                 "api_key": p.get("api_key", ""),
                 "ports": p["ports"],
-                "endpoints": generators.project_endpoints(cfg, p),
+                "endpoints": generators.project_endpoints(
+                    cfg, p, zrok_urls=manager.zrok_public_urls()),
                 "status": status.get(p["name"], {}),
             }
             for p in cfg["projects"]
@@ -103,7 +104,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             raise HTTPException(400, "; ".join(errors))
         if model.start and model.enabled:
             manager.start_project(new, project)
-        manager._sync_frpc(new)
+        manager._sync_tunnel(new)
         return {"projects": project_list(new), "status": manager.status()}
 
     @router.put("/projects")
@@ -135,7 +136,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             raise HTTPException(404, f"project not found: {model.name}")
         manager.stop_project(model.name)
         new = store.save({**old, "projects": [p for p in old["projects"] if p["name"] != model.name]})
-        manager._sync_frpc(new)
+        manager._sync_tunnel(new)
         return {"projects": project_list(new), "status": manager.status()}
 
     @router.post("/projects/start")
@@ -171,7 +172,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.get("/logs")
     def logs(project: str, comp: str) -> dict:
-        if comp not in ("serena", "mcpo", "frpc"):
+        if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest"):
             raise HTTPException(404, "unknown component")
         return {"project": project, "comp": comp, "lines": manager.logs(project, comp)}
 
@@ -181,7 +182,21 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.get("/tunnel")
     def tunnel() -> dict:
-        return frpc_status(store.load())
+        cfg = store.load()
+        provider = generators.tunnel_provider(cfg)
+        if provider == "zrok":
+            st = manager.status().get("zrok", {})
+            return {
+                "provider": "zrok",
+                "ok": bool(st.get("running")),
+                "running": bool(st.get("running")),
+                "urls": manager.zrok_public_urls(),
+                "error": st.get("error", ""),
+                "output": f"zrok shares: {st.get('shares', 0)}/{st.get('total', 0)} running",
+            }
+        data = frpc_status(cfg)
+        data["provider"] = "frp"
+        return data
 
     @router.get("/diagnostics")
     def diagnostics() -> dict:

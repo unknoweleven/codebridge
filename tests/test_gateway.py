@@ -295,3 +295,40 @@ class TestLifecycle:
             assert rows and rows[0]["status_line"] == "502"
         finally:
             gw.stop()
+
+
+class TestForwardedFor:
+    def test_xff_from_loopback_peer_is_used(self, access_db, upstream):
+        gw = Gateway(listen_port=free_port(), target_port=upstream, project="p")
+        assert gw.start()
+        try:
+            with socket.create_connection(("127.0.0.1", gw.listen_port), timeout=5) as s:
+                s.sendall(b"GET / HTTP/1.1\r\nHost: t\r\nX-Forwarded-For: 198.51.100.7\r\n"
+                          b"Connection: close\r\n\r\n")
+                while s.recv(4096):
+                    pass
+            deadline = time.time() + 5
+            while time.time() < deadline and query_access()["total"] < 1:
+                time.sleep(0.1)
+            rows = query_access()["rows"]
+            assert rows and rows[0]["ip"] == "198.51.100.7"
+        finally:
+            gw.stop()
+
+    def test_xff_from_non_loopback_peer_is_ignored(self, access_db, upstream):
+        gw = Gateway(listen_port=free_port(), target_port=upstream, project="p")
+        assert gw.start()
+        try:
+            with socket.create_connection(("127.0.0.1", gw.listen_port), timeout=5,
+                                          source_address=("127.0.0.5", 0)) as s:
+                s.sendall(b"GET / HTTP/1.1\r\nHost: t\r\nX-Forwarded-For: 198.51.100.9\r\n"
+                          b"Connection: close\r\n\r\n")
+                while s.recv(4096):
+                    pass
+            deadline = time.time() + 5
+            while time.time() < deadline and query_access()["total"] < 1:
+                time.sleep(0.1)
+            rows = query_access()["rows"]
+            assert rows and rows[0]["ip"] == "127.0.0.5"
+        finally:
+            gw.stop()

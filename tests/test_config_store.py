@@ -11,17 +11,21 @@ from app.config_store import (
 )
 
 
-def base_cfg(projects=None, frp=None):
+def base_cfg(projects=None, frp=None, zrok=None):
     cfg = {
         "projects": projects or [],
         "ports": {"app": 8300},
         "frp": {"enabled": False, "server_addr": "", "server_port": 7000,
                 "token": "", "proxy_protocol": True,
                 "remote_base_mcp": 19201, "remote_base_rest": 18123},
+        "zrok": {"enabled": False, "api_token": "", "api_endpoint": "",
+                 "unique_names": False},
         "security": {"ui_password": "", "blocked_ips": []},
     }
     if frp:
         cfg["frp"].update(frp)
+    if zrok:
+        cfg["zrok"].update(zrok)
     return cfg
 
 
@@ -155,3 +159,30 @@ class TestStore:
         assert slugify("My Repo!") == "My_Repo"
         assert slugify("中文 工程名") == "project"
         assert slugify("///") == "project"
+
+
+class TestZrok:
+    def test_zrok_defaults(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        out = ConfigStore().load()
+        assert out["zrok"] == {"enabled": False, "api_token": "",
+                               "api_endpoint": "", "unique_names": False}
+
+    def test_frp_and_zrok_both_enabled_rejected(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        cfg = base_cfg([{"name": "a", "path": "/x", "ports": auto_ports(0)}])
+        cfg["frp"]["enabled"] = True
+        cfg["zrok"] = {"enabled": True, "api_token": "", "api_endpoint": "",
+                       "unique_names": False}
+        errors = validate(cfg)
+        assert any("both enabled" in e for e in errors)
+
+    def test_zrok_only_enabled_ok(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        cfg = base_cfg([{"name": "a", "path": "/x", "ports": auto_ports(0)}])
+        cfg["zrok"] = {"enabled": True, "api_token": "t", "api_endpoint": "",
+                       "unique_names": False}
+        assert validate(cfg) == []

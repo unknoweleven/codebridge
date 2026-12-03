@@ -7,6 +7,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from . import paths
 from .config_store import ConfigStore
@@ -53,13 +54,19 @@ def _recent_errors(limit: int = 10) -> list[str]:
 def _config_warnings(cfg: dict) -> list[str]:
     warnings: list[str] = []
     frp = cfg["frp"]
+    zrok = cfg["zrok"]
+    if frp.get("enabled") and zrok.get("enabled"):
+        warnings.append("frp and zrok are both enabled; only one tunnel provider can be active")
     if frp.get("enabled"):
         if not frp.get("server_addr"):
             warnings.append("frp enabled but server_addr is empty")
         if not frp.get("token"):
             warnings.append("frp token is empty: anyone who can reach frps ports can connect")
+    elif zrok.get("enabled"):
+        if not zrok.get("api_token"):
+            warnings.append("zrok enabled but api_token is empty (only OK if the environment was enabled manually)")
     else:
-        warnings.append("frp is disabled: agents outside this machine cannot connect")
+        warnings.append("no tunnel enabled: agents outside this machine cannot connect")
     if not cfg["security"].get("ui_password"):
         warnings.append("ui_password is empty: config UI has no login")
     for proj in cfg["projects"]:
@@ -72,11 +79,16 @@ def collect(store: ConfigStore, manager: ProcessManager) -> dict:
     cfg = store.load()
 
     if paths.is_windows():
-        uv_exe, frpc_exe = paths.bundled("uv.exe"), paths.bundled("frpc.exe")
+        uv_exe = paths.bundled("uv.exe")
+        frpc_exe = paths.bundled("frpc.exe")
+        zrok_exe = paths.bundled("zrok2.exe")
     else:
-        uv_exe, frpc_exe = paths.bundled("uv"), paths.bundled("frpc")
+        uv_exe = paths.bundled("uv")
+        frpc_exe = paths.bundled("frpc")
+        zrok_exe = paths.bundled("zrok2")
     uv_version = _tool_version([uv_exe, "--version"])
-    frpc_version = _tool_version([frpc_exe, "--version"]) if "frpc" in frpc_exe else "not found"
+    frpc_version = _tool_version([frpc_exe, "--version"]) if Path(frpc_exe).exists() else "not found"
+    zrok_version = _tool_version([str(zrok_exe), "--version"]) if Path(zrok_exe).exists() else "not found"
 
     projects_health = {}
     for proj in cfg["projects"]:
@@ -95,7 +107,7 @@ def collect(store: ConfigStore, manager: ProcessManager) -> dict:
             "python": sys.version.split()[0],
             "platform": platform.platform(),
         },
-        "tools": {"uv": uv_version, "frpc": frpc_version},
+        "tools": {"uv": uv_version, "frpc": frpc_version, "zrok2": zrok_version},
         "processes": manager.status(),
         "projects_health": projects_health,
         "config_warnings": _config_warnings(cfg),

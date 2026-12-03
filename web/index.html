@@ -88,14 +88,14 @@
     <button class="ghost" onclick="stopAll()">全部停止</button>
     <button onclick="openAdd()">+ 添加工程</button>
   </div>
-  <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp 隧道 — 每个工程独立 MCP / REST 双入口</div>
+  <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp / zrok 公网隧道 — 每个工程独立 MCP / REST 双入口</div>
 
   <div id="cards" class="cards"></div>
   <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
 
   <details id="tunnelBox">
-    <summary>隧道 / frp 设置</summary>
-    <div class="check"><input type="checkbox" id="frp_enabled"><span>启用公网隧道（机器级单 frpc 进程，所有工程共用）</span></div>
+    <summary>隧道设置（frp 或 zrok，二选一）</summary>
+    <div class="check"><input type="checkbox" id="frp_enabled"><span>启用 frp 隧道（自备 VPS 跑 frps，机器级单 frpc 进程，所有工程共用）</span></div>
     <div class="row">
       <div><label>frps 服务器地址</label><input type="text" id="frp_addr" placeholder="your.server.com"></div>
       <div><label>frps 端口</label><input type="number" id="frp_port"></div>
@@ -106,11 +106,21 @@
       <div><label>远端 REST 起始端口</label><input type="number" id="frp_base_rest"></div>
     </div>
     <div class="check"><input type="checkbox" id="frp_proxy"><span>PROXY protocol v2（保留访问者真实 IP，推荐开启）</span></div>
+    <hr style="border:none;border-top:1px solid #2a2f3a;margin:14px 0">
+    <div class="check"><input type="checkbox" id="zrok_enabled"><span>启用 zrok 公网隧道（无需 VPS，全开源；需先把 zrok2.exe 放入 bundled/）</span></div>
+    <div id="zrok_fields">
+      <label>zrok 账户 token（在 zrok.io 注册后获取；若本机环境已手动 enable 可留空）</label>
+      <input type="text" id="zrok_token" placeholder="your zrok account token">
+      <label>API endpoint（留空 = 官方 SaaS；自建控制器填 https://your.ctrl.example.com）</label>
+      <input type="text" id="zrok_endpoint" placeholder="https://api.zrok.io">
+      <div class="check"><input type="checkbox" id="zrok_names"><span>固定分享名（URL 稳定如 cb-proj-mcp.share.zrok.io；需账户支持 reserved name）</span></div>
+    </div>
     <div style="margin-top:12px">
       <button onclick="saveTunnel()">保存隧道设置</button>
       <button class="ghost" onclick="previewFrpc()">预览 frpc.toml</button>
       <span class="msg" id="frp_state"></span>
     </div>
+    <div id="zrok_urls" style="margin-top:8px"></div>
     <pre id="frpc_preview" style="display:none"></pre>
   </details>
 
@@ -269,6 +279,7 @@ async function loadConfig() {
 
 function fillTunnelForm() {
   const f = CFG.config.frp;
+  const z = CFG.config.zrok || {};
   $("frp_enabled").checked = !!f.enabled;
   $("frp_addr").value = f.server_addr || "";
   $("frp_port").value = f.server_port || 7000;
@@ -276,6 +287,10 @@ function fillTunnelForm() {
   $("frp_base_mcp").value = f.remote_base_mcp || 19201;
   $("frp_base_rest").value = f.remote_base_rest || 18123;
   $("frp_proxy").checked = f.proxy_protocol !== false;
+  $("zrok_enabled").checked = !!z.enabled;
+  $("zrok_token").value = z.api_token || "";
+  $("zrok_endpoint").value = z.api_endpoint || "";
+  $("zrok_names").checked = !!z.unique_names;
 }
 
 async function saveTunnel() {
@@ -287,11 +302,16 @@ async function saveTunnel() {
   f.remote_base_mcp = parseInt($("frp_base_mcp").value) || 19201;
   f.remote_base_rest = parseInt($("frp_base_rest").value) || 18123;
   f.proxy_protocol = $("frp_proxy").checked;
+  const z = { ...(CFG.config.zrok || {}) };
+  z.enabled = $("zrok_enabled").checked;
+  z.api_token = $("zrok_token").value.trim();
+  z.api_endpoint = $("zrok_endpoint").value.trim();
+  z.unique_names = $("zrok_names").checked;
   try {
-    const res = await jput("/api/config", { frp: f });
+    const res = await jput("/api/config", { frp: f, zrok: z });
     CFG.config = res.config;
     renderCards();
-    toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : ""));
+    toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "") + (z.enabled ? "，zrok 已同步" : ""));
   } catch (e) { toast("保存失败: " + e.message); }
   refreshStatus();
 }
@@ -383,7 +403,7 @@ function renderCards() {
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
       <div class="ep"><label>文档</label><input type="text" readonly value="${esc(ep.docs || "")}">
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="hint">${ep.via_tunnel ? "经 frp 公网隧道访问" : "仅本机访问（隧道未启用）"}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
+      <div class="hint">${ep.via_tunnel ? "经公网隧道访问" : "仅本机访问（隧道未启用）"}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
       <div class="actions">
         ${running
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
@@ -399,7 +419,16 @@ function renderCards() {
 async function refreshStatus() {
   try {
     const st = await jget("/api/status");
-    $("frp_state").textContent = st.frpc ? "frpc 运行中" : "";
+    if (st.frpc) {
+      $("frp_state").textContent = "frpc 运行中";
+    } else if (st.zrok && st.zrok.running) {
+      $("frp_state").textContent = `zrok 隧道运行中（${st.zrok.shares}/${st.zrok.total}）`;
+    } else if (st.zrok && st.zrok.error) {
+      $("frp_state").textContent = "zrok: " + st.zrok.error;
+    } else {
+      $("frp_state").textContent = "";
+    }
+    renderZrokUrls(st.zrok && st.zrok.urls || {});
     if (!CFG) return;
     for (const p of CFG.projects || []) {
       const s = (st.projects || {})[p.name] || {};
@@ -411,6 +440,17 @@ async function refreshStatus() {
     }
     renderCards();
   } catch (e) { /* transient */ }
+}
+
+function renderZrokUrls(urls) {
+  const box = $("zrok_urls");
+  const names = Object.keys(urls || {});
+  if (!names.length) { box.innerHTML = ""; return; }
+  box.innerHTML = names.map(n => {
+    const u = urls[n];
+    return `<div class="hint">${esc(n)}：MCP <input type="text" readonly value="${esc((u.mcp || "") + "/mcp")}">` +
+           ` REST <input type="text" readonly value="${esc(u.rest || "")}"></div>`;
+  }).join("");
 }
 
 async function startAll() {
@@ -507,7 +547,7 @@ async function submitPorts() {
 }
 
 function openLogs(name) {
-  currentLogs = { project: name, comps: ["serena", "mcpo"], comp: "serena" };
+  currentLogs = { project: name, comps: ["serena", "mcpo", "zrok_mcp", "zrok_rest"], comp: "serena" };
   $("lg_name").textContent = name;
   $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
     `<button class="small ghost" data-comp="${c}" onclick="switchLog('${c}')">${c}</button>`).join("");

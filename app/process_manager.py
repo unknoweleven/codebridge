@@ -16,6 +16,7 @@ from typing import Optional
 from . import generators, paths
 from .config_store import slugify
 from .gateway import Gateway
+from .tunnel import parse_share_url
 
 LOG_LINES = 500
 RESTART_DELAYS = [2, 5, 10]
@@ -32,6 +33,22 @@ def wait_http_ready(url: str, timeout: float = 30.0) -> bool:
         except Exception:
             time.sleep(0.5)
     return False
+
+
+def zrok_env_enabled() -> bool:
+    home = Path.home()
+    for name in (".zrok2", ".zrok"):
+        if (home / name / "environment.json").exists():
+            return True
+    return False
+
+
+def _append_log(filename: str, text: str) -> None:
+    try:
+        with open(paths.log_dir() / filename, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
 
 
 class ManagedProcess:
@@ -156,6 +173,10 @@ class ProcessManager:
         self.blocked_ips: set[str] = set()
         self._ready: dict[str, dict[str, bool]] = {}
         self._frpc_toml: str = ""
+        self._zrok_keys: list[str] = []
+        self._zrok_sig: str = ""
+        self._zrok_error: str = ""
+        self.zrok_urls: dict[str, str] = {}
         self._lock = threading.Lock()
 
     @staticmethod
@@ -267,11 +288,157 @@ class ProcessManager:
             proc.stop()
         self._frpc_toml = ""
 
+    def _stop_zrok_locked(self) -> None:
+        for key in self._zrok_keys:
+            proc = self._procs.pop(key, None)
+            if proc:
+                proc.stop()
+        self._zrok_keys = []
+        self._zrok_sig = ""
+        self._zrok_error = ""
+        self.zrok_urls = {}
+
+    def _sync_tunnel(self, cfg: dict) -> None:
+        provider = generators.tunnel_provider(cfg)
+        with self._lock:
+            if provider != "zrok":
+                self._stop_zrok_locked()
+            if provider != "frp":
+                self._stop_frpc_locked()
+        if provider == "frp":
+            self._sync_frpc(cfg)
+        elif provider == "zrok":
+            self._sync_zrok(cfg)
+
+    def _ensure_zrok_env(self, cfg: dict) -> bool:
+        if zrok_env_enabled():
+            return True
+        token = cfg["zrok"].get("api_token", "")
+        if not token:
+            self._zrok_error = "zrok environment is not enabled and zrok.api_token is empty"
+            return False
+        binary = generators.zrok_binary()
+        commands = []
+        endpoint = cfg["zrok"].get("api_endpoint", "")
+        if endpoint:
+            commands.append([str(binary), "config", "set", "apiEndpoint", endpoint])
+        commands.append([str(binary), "enable", token])
+        for cmd in commands:
+            try:
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=120,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                self._zrok_error = f"zrok enable failed: {type(exc).__name__}: {exc}"
+                return False
+            output = ((result.stdout or "") + (result.stderr or "")).strip()
+            _append_log("zrok--env.log", f"$ {' '.join(cmd)}\n{output}")
+            if result.returncode != 0:
+                self._zrok_error = f"zrok enable failed: {output[:300]}"
+                return False
+        if not zrok_env_enabled():
+            self._zrok_error = "zrok enable finished but environment file was not created"
+            return False
+        return True
+
+    def _sync_zrok(self, cfg: dict) -> None:
+        with self._lock:
+            active = (
+                cfg["zrok"].get("enabled")
+                and any(p.get("enabled", True) for p in cfg["projects"])
+            )
+            if not active:
+                self._stop_zrok_locked()
+                return
+            sig = generators.zrok_signature(cfg)
+            desired = [
+                f"{p['name']}:zrok_{kind}"
+                for p in cfg["projects"] if p.get("enabled", True)
+                for kind in ("mcp", "rest")
+            ]
+            running = all(
+                self._procs.get(k) and self._procs[k].is_running()
+                for k in desired
+            )
+            if self._zrok_sig == sig and running and len(self._zrok_keys) == len(desired):
+                return
+            self._stop_zrok_locked()
+            binary = generators.zrok_binary()
+            if not Path(binary).exists():
+                self._zrok_error = f"zrok binary not found: {binary} (download zrok >= v2 and put it in bundled/)"
+                return
+            if not self._ensure_zrok_env(cfg):
+                return
+            use_names = bool(cfg["zrok"].get("unique_names"))
+            auto = bool(cfg.get("auto_restart", True))
+            log_dir = paths.log_dir()
+            for proj in cfg["projects"]:
+                if not proj.get("enabled", True):
+                    continue
+                slug = self._slug(proj["name"])
+                for kind in ("mcp", "rest"):
+                    if use_names:
+                        self._create_zrok_name(cfg, proj, kind)
+                    key = f"{proj['name']}:zrok_{kind}"
+                    proc = ManagedProcess(
+                        key,
+                        generators.zrok_share_command(cfg, proj, kind),
+                        auto_restart=auto,
+                        log_file=log_dir / f"{slug}--zrok_{kind}.log",
+                    )
+                    proc.start()
+                    self._procs[key] = proc
+                    self._zrok_keys.append(key)
+                    url_key = f"{proj['name']}:{kind}"
+                    threading.Thread(
+                        target=self._watch_share_url, args=(url_key, proc), daemon=True,
+                    ).start()
+            self._zrok_sig = sig
+
+    def _create_zrok_name(self, cfg: dict, project: dict, kind: str) -> None:
+        name = generators.zrok_share_name(cfg, project, kind)
+        cmd = [str(generators.zrok_binary()), "create", "name", name]
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            _append_log("zrok--env.log", f"$ {' '.join(cmd)}\n{type(exc).__name__}: {exc}")
+            return
+        output = ((result.stdout or "") + (result.stderr or "")).strip()
+        _append_log("zrok--env.log", f"$ {' '.join(cmd)}\n{output}")
+
+    def _watch_share_url(self, url_key: str, proc: ManagedProcess) -> None:
+        while proc.is_running():
+            url = parse_share_url("\n".join(proc.logs))
+            if url and self.zrok_urls.get(url_key) != url:
+                self.zrok_urls[url_key] = url
+                proc.log(f"[codebridge] share url: {url}")
+            time.sleep(2)
+        self.zrok_urls.pop(url_key, None)
+
+    def zrok_public_urls(self) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        for url_key, url in self.zrok_urls.items():
+            name, kind = url_key.rsplit(":", 1)
+            out.setdefault(name, {})[kind] = url
+        return out
+
+    def tunnel_running(self) -> bool:
+        if self._procs.get("frpc") and self._procs["frpc"].is_running():
+            return True
+        return any(
+            self._procs.get(k) and self._procs[k].is_running()
+            for k in self._zrok_keys
+        )
+
     def start_all(self, cfg: dict) -> None:
         for key in list(self._procs):
             if ":" in key:
                 self.stop_project(key.split(":", 1)[0])
-        self._sync_frpc(cfg)
+        self._sync_tunnel(cfg)
         for project in cfg["projects"]:
             if project.get("enabled", True):
                 self.start_project(cfg, project)
@@ -288,6 +455,10 @@ class ProcessManager:
                 gw.stop()
             self._gateways.clear()
             self._frpc_toml = ""
+            self._zrok_keys = []
+            self._zrok_sig = ""
+            self._zrok_error = ""
+            self.zrok_urls = {}
         self._ready.clear()
 
     def reconcile(self, old_cfg: dict, new_cfg: dict) -> None:
@@ -309,10 +480,15 @@ class ProcessManager:
                 if was_running and proj.get("enabled", True):
                     self.start_project(new_cfg, proj)
 
-        if generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg):
-            self._sync_frpc(new_cfg)
-        elif new_cfg["frp"].get("enabled") and not self._procs.get("frpc"):
-            self._sync_frpc(new_cfg)
+        tunnel_changed = (
+            generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg)
+            or generators.zrok_signature(old_cfg) != generators.zrok_signature(new_cfg)
+            or generators.tunnel_provider(old_cfg) != generators.tunnel_provider(new_cfg)
+        )
+        if tunnel_changed:
+            self._sync_tunnel(new_cfg)
+        elif generators.tunnel_provider(new_cfg) and not self.tunnel_running():
+            self._sync_tunnel(new_cfg)
 
     def set_blocked(self, ips: list[str]) -> None:
         self.blocked_ips.clear()
@@ -332,9 +508,20 @@ class ProcessManager:
             entry["gateway"] = entry.get("gateway", False) or gw.running
         for name, entry in projects.items():
             entry["ready"] = self._ready.get(name, {})
+        zrok_running = [
+            k for k in self._zrok_keys
+            if self._procs.get(k) and self._procs[k].is_running()
+        ]
         return {
             "projects": projects,
             "frpc": self._procs["frpc"].is_running() if self._procs.get("frpc") else False,
+            "zrok": {
+                "running": bool(zrok_running),
+                "shares": len(zrok_running),
+                "total": len(self._zrok_keys),
+                "error": self._zrok_error,
+                "urls": self.zrok_public_urls(),
+            },
         }
 
     def logs(self, name: str, comp: str) -> list[str]:

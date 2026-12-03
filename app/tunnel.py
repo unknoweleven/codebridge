@@ -1,10 +1,26 @@
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
 from . import paths
 from .config_store import CONFIG_FILE
+
+FRONTEND_ENDPOINT_RE = re.compile(r'frontendEndpoints:"([^"]+)"')
+URL_RE = re.compile(r"https://[^\s:,\"']+")
+
+
+def parse_share_url(text: str) -> str:
+    match = FRONTEND_ENDPOINT_RE.search(text)
+    if match:
+        return match.group(1)
+    for line in reversed(text.splitlines()):
+        if "frontend" in line.lower() or "share" in line.lower() or "url" in line.lower():
+            match = URL_RE.search(line)
+            if match:
+                return match.group(0)
+    return ""
 
 
 def frpc_status(cfg: dict) -> dict:
