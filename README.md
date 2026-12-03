@@ -42,12 +42,13 @@ python -m app.main --headless # 无界面，浏览器访问 http://127.0.0.1:830
 
 ## 获取便携版 zip
 
-**方式一（推荐，本地零环境）：云端构建**
+**方式一（推荐）：GitHub Release 下载**
 
-打开仓库的 [Actions](https://github.com/unknoweleven/codebridge/actions) 页面 →
-选择 **build-portable** 工作流 → **Run workflow** → 构建完成后在该次运行页面的
-Artifacts 区域下载 `CodeBridge-portable`（即 zip）。
-打 `v*` 标签推送时也会自动构建。
+每次 `app/version.py` 的版本号变更被推送到 main,会自动构建并发布 Release,
+在 [Releases](https://github.com/unknoweleven/codebridge/releases) 页面下载
+`CodeBridge-portable-vX.Y.Z.zip` 即可。也可在
+[Actions](https://github.com/unknoweleven/codebridge/actions) 手动触发
+（Run workflow）,或推送 `v*` 标签构建。
 
 **方式二（本地构建）**：在装有 Python 3.11+ 的 Windows 机器上执行 `./build.ps1`。
 
@@ -55,7 +56,15 @@ Artifacts 区域下载 `CodeBridge-portable`（即 zip）。
 Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
 最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可，**无需安装 Python、uv、frp 或任何依赖**。
-正式分发建议配置代码签名，避免 Windows SmartScreen 拦截。
+
+## 杀毒软件报毒说明
+
+- `frpc.exe` 是隧道工具,常被部分杀软判定为 `HackTool/Riskware`,对工具类别的
+  惯例判定,从 frp 官方 Release 下载也一样;可用 [VirusTotal](https://www.virustotal.com)
+  核对,检出仅少数几家且为 HackTool 类即可放心
+- PyInstaller 打包的无签名 exe 可能被启发式误报为木马；如需根治,请配置代码签名证书
+- 本仓库 zip 由 GitHub Actions 从公开源码在云端构建,供应链可审计；自己使用可在
+  杀软中为程序目录添加信任区
 
 ## 安全注意
 
