@@ -9,6 +9,7 @@ from .config_store import CONFIG_FILE
 
 FRONTEND_ENDPOINT_RE = re.compile(r'frontendEndpoints:"([^"]+)"')
 URL_RE = re.compile(r"https://[^\s:,\"']+")
+ZROK_HOST_RE = re.compile(r"\b([a-zA-Z0-9][a-zA-Z0-9.-]*\.(?:shares\.)?zrok\.io)\b")
 
 
 def parse_share_url(text: str) -> str:
@@ -20,6 +21,9 @@ def parse_share_url(text: str) -> str:
             match = URL_RE.search(line)
             if match:
                 return match.group(0)
+            match = ZROK_HOST_RE.search(line)
+            if match:
+                return f"https://{match.group(1)}"
     return ""
 
 

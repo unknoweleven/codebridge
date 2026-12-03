@@ -62,7 +62,7 @@ def tunnel_provider(cfg: dict) -> str | None:
     return None
 
 
-def zrok_binary() -> list[str]:
+def zrok_binary() -> str:
     return paths.bundled("zrok2.exe" if sys.platform == "win32" else "zrok2")
 
 

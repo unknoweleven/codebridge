@@ -177,6 +177,17 @@ class TestParseShareUrl:
         from app.tunnel import parse_share_url
         assert parse_share_url("share url: https://myname.example.com ready") == "https://myname.example.com"
 
+    def test_v2_json_log_without_scheme(self):
+        from app.tunnel import parse_share_url
+        text = (
+            '{"time":"2026-12-03T05:55:15.801067005Z","level":"INFO",'
+            '"source":{"function":"main.(*sharePublicCommand).serveBackend",'
+            '"file":"/__w/zrok/zrok/cmd/zrok2/sharePublic.go","line":365},'
+            '"msg":"access your zrok share at the following endpoints:\\n '
+            'gtt6614hlooz.shares.zrok.io"}'
+        )
+        assert parse_share_url(text) == "https://gtt6614hlooz.shares.zrok.io"
+
     def test_no_url(self):
         from app.tunnel import parse_share_url
         assert parse_share_url("[ERROR] environment not enabled") == ""

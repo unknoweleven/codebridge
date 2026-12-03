@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -230,6 +231,14 @@ class ProcessManager:
             gw = self._gateways.pop(f"{name}:{kind}", None)
             if gw:
                 gw.stop()
+        for kind in ("zrok_mcp", "zrok_rest"):
+            proc = self._procs.pop(f"{name}:{kind}", None)
+            if proc:
+                proc.stop()
+            try:
+                self._zrok_keys.remove(f"{name}:{kind}")
+            except ValueError:
+                pass
 
     def _start_project_gateways(self, project: dict) -> None:
         name = project["name"]
@@ -365,7 +374,7 @@ class ProcessManager:
                 return
             self._stop_zrok_locked()
             binary = generators.zrok_binary()
-            if not Path(binary).exists():
+            if not (Path(binary).exists() or shutil.which(binary)):
                 self._zrok_error = f"zrok binary not found: {binary} (download zrok >= v2 and put it in bundled/)"
                 return
             if not self._ensure_zrok_env(cfg):
@@ -445,6 +454,7 @@ class ProcessManager:
 
     def stop_all(self) -> None:
         with self._lock:
+            self._stop_zrok_locked()
             for key in list(self._procs):
                 if ":" in key:
                     self._stop_project_locked(key.split(":", 1)[0])
@@ -455,10 +465,6 @@ class ProcessManager:
                 gw.stop()
             self._gateways.clear()
             self._frpc_toml = ""
-            self._zrok_keys = []
-            self._zrok_sig = ""
-            self._zrok_error = ""
-            self.zrok_urls = {}
         self._ready.clear()
 
     def reconcile(self, old_cfg: dict, new_cfg: dict) -> None:
