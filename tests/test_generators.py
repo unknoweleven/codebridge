@@ -40,6 +40,14 @@ class TestFrpcToml:
         assert "localPort = 8124" in toml and "remotePort = 18124" in toml
         assert 'proxyProtocolVersion = "v2"' in toml
 
+    def test_proxy_protocol_is_per_proxy_not_global(self):
+        cfg = make_cfg(projects=1)
+        cfg["frp"].update({"enabled": True, "server_addr": "x"})
+        toml = generators.render_frpc_toml(cfg)
+        global_part, proxy_part = toml.split("[[proxies]]", 1)
+        assert "proxyProtocolVersion" not in global_part
+        assert proxy_part.count('transport.proxyProtocolVersion = "v2"') == 2
+
     def test_disabled_project_excluded(self):
         cfg = make_cfg(projects=2)
         cfg["frp"]["enabled"] = True

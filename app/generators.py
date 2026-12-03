@@ -62,8 +62,7 @@ def render_frpc_toml(cfg: dict) -> str:
     ]
     if frp.get("token"):
         lines.append(f'auth.token = "{frp["token"]}"')
-    if frp.get("proxy_protocol", True):
-        lines.append('transport.proxyProtocolVersion = "v2"')
+    proxy_protocol = bool(frp.get("proxy_protocol", True))
 
     for proj in cfg["projects"]:
         if not proj.get("enabled", True):
@@ -83,6 +82,8 @@ def render_frpc_toml(cfg: dict) -> str:
                 f'localPort = {ports[local_key]}',
                 f'remotePort = {ports[remote_key]}',
             ]
+            if proxy_protocol:
+                lines.append('transport.proxyProtocolVersion = "v2"')
     return "\n".join(lines) + "\n"
 
 

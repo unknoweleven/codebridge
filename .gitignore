@@ -9,3 +9,5 @@ dist/
 *.spec.bak
 .serena/
 access.db
+bundled/frpc*
+bundled/uv*

@@ -73,8 +73,9 @@ python -m app.main --headless # 无界面,浏览器访问 http://127.0.0.1:8300
 ## 测试
 
 ```bash
-python -m pytest tests -q         # 55 项单测(配置/生成器/网关 Host 重写与鉴权/API)
-python tests/e2e_multi_project.py # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
+python -m pytest tests -q                       # 56 项单测(配置/生成器/网关 Host 重写与鉴权/API)
+python tests/e2e_multi_project.py               # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
+FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E2E(全程回环,含 PROXY v2 真实 IP)
 ```
 
 ## 获取便携版 zip
