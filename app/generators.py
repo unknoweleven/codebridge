@@ -22,6 +22,8 @@ def serena_command(project: dict) -> list[str]:
         "start-mcp-server",
         "--context",
         "ide-assistant",
+        "--agent-interface",
+        "tools",
         "--transport",
         "streamable-http",
         "--port",

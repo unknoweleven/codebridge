@@ -43,15 +43,20 @@ frp(机器级,单进程)←──────┘   每工程两条 tcp proxy →
 
 - **工程卡片界面**:每工程一张卡片,状态灯(Serena/mcpo/网关)、就绪徽章、
   MCP/REST/文档三个接入地址一键复制;添加/删除/启停/改端口/看日志
+- **HTTP 反代网关**:访问网关按 HTTP 语义转发(重写 Host、逐请求鉴权),远程 MCP
+  客户端经隧道直达 Serena 不再被 DNS-rebinding 防护拒绝(v0.4.x 的 421 已修复)
+- **双入口统一鉴权**:设置 api_key 后 MCP 与 REST 入口都要求
+  `Authorization: Bearer <api_key>`(或 `X-API-Key`),MCP 入口不再裸奔
 - **配置生效语义**:改某工程只重启该工程;改 frp 只重启 frpc;删工程自动停进程并同步 frpc
 - **端口自动分配与冲突校验**:本地端口与远端端口分开检查
 - **诊断报告**:环境信息、uv/frpc 版本、每工程 4 项健康探测(含延迟)、配置安全警告、
   最近错误抽取,一键导出 JSON
 - **访问监控**:每个请求记录时间、真实 IP(PROXY protocol v2)、请求行、状态码、流量、
   耗时,**按工程归因**(SQLite);界面可按工程筛选、拉黑/解封 IP、清空记录
-- **进程守护**:子进程崩溃自动重启(2s/5s/10s 退避);进程树整体终止,无孤儿进程
+- **进程守护**:子进程崩溃自动重启(2s/5s/10s 退避);进程树整体终止,无孤儿进程;
+  Serena 以经典 `tools` 接口启动(21 个语义编辑工具,兼容所有 agent)
 - **就绪探测**:Serena/mcpo 就绪后才开放网关端口,避免启动竞态
-- **安全**:界面 HTTP Basic Auth(可选)、每工程独立 api_key(mcpo 鉴权)、IP 拉黑
+- **安全**:界面 HTTP Basic Auth(可选)、每工程独立 api_key(MCP/REST 双入口校验)、IP 拉黑
 - **托盘常驻**:关闭窗口不退出,托盘 Show/Quit 管理
 
 ## 开发运行
@@ -68,8 +73,8 @@ python -m app.main --headless # 无界面,浏览器访问 http://127.0.0.1:8300
 ## 测试
 
 ```bash
-python -m pytest tests -q         # 51 项单测(配置/生成器/网关/API)
-python tests/e2e_multi_project.py # 双工程真机 E2E(真实 serena+mcpo 并行)
+python -m pytest tests -q         # 55 项单测(配置/生成器/网关 Host 重写与鉴权/API)
+python tests/e2e_multi_project.py # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
 ```
 
 ## 获取便携版 zip
@@ -101,6 +106,7 @@ Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
 该能力包含"读写本地代码",暴露公网务必:
 
-- 给每个工程设置强 `api_key`(mcpo 鉴权,MCP 入口建议配合网关拉黑)
+- 给每个工程设置强 `api_key`(设置后 MCP/REST 两个入口都会校验;MCP 客户端
+  配置请求头 `Authorization: Bearer <api_key>` 即可)
 - 使用自己可信的 frps 服务器,frps 侧启用 TLS 更佳
 - 定期查看访问记录,异常 IP 及时拉黑

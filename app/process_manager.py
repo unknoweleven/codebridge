@@ -227,6 +227,7 @@ class ProcessManager:
                 target_port=target_port,
                 blocked_ips=self.blocked_ips,
                 project=name,
+                api_key=project.get("api_key", ""),
             )
             gw.start()
             self._gateways[key] = gw

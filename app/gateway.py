@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import socket
 import sqlite3
@@ -14,6 +15,8 @@ from .paths import base_dir
 PROXY_V2_SIG = b"\r\n\r\n\x00\r\nQUIT\n"
 DB_PATH = base_dir() / "access.db"
 _db_lock = threading.Lock()
+MAX_HEAD_BYTES = 64 * 1024
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 
 def _record(project: str, ip: str, request_line: str, status_line: str, bytes_in: int,
@@ -96,10 +99,11 @@ def clear_access_log() -> None:
 
 class Gateway:
     def __init__(self, listen_port: int, target_port: int, blocked_ips: Optional[set] = None,
-                 project: str = "") -> None:
+                 project: str = "", api_key: str = "") -> None:
         self.listen_port = listen_port
         self.target_port = target_port
         self.project = project
+        self.api_key = api_key
         self.blocked: set[str] = blocked_ips if blocked_ips is not None else set()
         self.running = False
         self.error: str = ""
@@ -187,34 +191,64 @@ class Gateway:
             return None
         return data[:idx].decode("utf-8", errors="replace").strip()
 
-    async def _pump(self, src, dst, line_box: list, counter: dict, key: str) -> None:
-        got_line = False
-        try:
-            while True:
-                data = await src.read(65536)
-                if not data:
-                    break
-                if not got_line and line_box is not None:
-                    line = self._first_line(data)
-                    if line:
-                        line_box.append(line)
-                        got_line = True
-                counter[key] = counter.get(key, 0) + len(data)
-                dst.write(data)
-                await dst.drain()
-        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError):
-            pass
-        finally:
-            try:
-                dst.close()
-            except Exception:
-                pass
+    async def _read_head(self, reader: asyncio.StreamReader, initial: bytes) -> tuple[bytes, bytes]:
+        buf = initial
+        while b"\r\n\r\n" not in buf:
+            if len(buf) > MAX_HEAD_BYTES:
+                raise ValueError("request head too large")
+            chunk = await asyncio.wait_for(reader.read(65536), timeout=10)
+            if not chunk:
+                raise ConnectionError("client closed before head complete")
+            buf += chunk
+        head, _, leftover = buf.partition(b"\r\n\r\n")
+        return head + b"\r\n\r\n", leftover
+
+    @staticmethod
+    def _parse_head(head: bytes) -> tuple[str, dict]:
+        lines = head.split(b"\r\n")
+        request_line = lines[0].decode("utf-8", errors="replace").strip()
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if not line:
+                break
+            if b":" in line:
+                key, value = line.split(b":", 1)
+                headers[key.decode("utf-8", errors="replace").strip().lower()] = \
+                    value.decode("utf-8", errors="replace").strip()
+        return request_line, headers
+
+    @staticmethod
+    def _rewrite_head(head: bytes, target_port: int) -> bytes:
+        lines = head.split(b"\r\n")
+        out = [lines[0]]
+        for line in lines[1:]:
+            if not line:
+                break
+            low = line.lower()
+            if low.startswith(b"host:") or low.startswith(b"connection:"):
+                continue
+            out.append(line)
+        out.append(f"Host: 127.0.0.1:{target_port}".encode())
+        out.append(b"Connection: close")
+        return b"\r\n".join(out) + b"\r\n\r\n"
+
+    def _authorized(self, headers: dict) -> bool:
+        if not self.api_key:
+            return True
+        auth = headers.get("authorization", "")
+        if auth.lower().startswith("bearer ") and hmac.compare_digest(auth[7:].strip(), self.api_key):
+            return True
+        xkey = headers.get("x-api-key", "")
+        return bool(xkey) and hmac.compare_digest(xkey.strip(), self.api_key)
+
+    @staticmethod
+    def _plain_response(status_line: str, extra: str = "") -> bytes:
+        return (f"{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n{extra}\r\n").encode()
 
     async def _handle(self, client_reader, client_writer) -> None:
         started = time.time()
         peer = client_writer.get_extra_info("peername")
         fallback_ip = peer[0] if peer else "unknown"
-        bytes_in = 0
         try:
             head = await asyncio.wait_for(client_reader.read(280), timeout=5)
         except (asyncio.TimeoutError, ConnectionError):
@@ -231,6 +265,57 @@ class Gateway:
             client_writer.close()
             return
 
+        try:
+            head_full, leftover = await self._read_head(client_reader, leftover)
+        except (asyncio.TimeoutError, ConnectionError, ValueError):
+            client_writer.close()
+            return
+        request_line, headers = self._parse_head(head_full)
+        method = request_line.split(" ", 1)[0] if request_line else ""
+        bytes_in = len(head_full)
+
+        if "chunked" in headers.get("transfer-encoding", "").lower():
+            client_writer.write(self._plain_response("HTTP/1.1 400 Bad Request"))
+            try:
+                await client_writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            client_writer.close()
+            _record(self.project, ip, request_line, "400", bytes_in, 0,
+                    int((time.time() - started) * 1000), False)
+            return
+
+        try:
+            content_length = int(headers.get("content-length") or 0)
+        except ValueError:
+            content_length = 0
+        body = bytearray(leftover)
+        bytes_in += len(body)
+        try:
+            while len(body) < content_length:
+                if len(body) > MAX_BODY_BYTES:
+                    raise ValueError("request body too large")
+                chunk = await asyncio.wait_for(client_reader.read(65536), timeout=30)
+                if not chunk:
+                    break
+                body += chunk
+                bytes_in += len(chunk)
+        except (asyncio.TimeoutError, ConnectionError, ValueError):
+            client_writer.close()
+            return
+
+        if method != "OPTIONS" and not self._authorized(headers):
+            try:
+                client_writer.write(self._plain_response(
+                    "HTTP/1.1 401 Unauthorized", "WWW-Authenticate: Bearer\r\n"))
+                await client_writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            client_writer.close()
+            _record(self.project, ip, request_line, "401", bytes_in, 0,
+                    int((time.time() - started) * 1000), False)
+            return
+
         target_reader = target_writer = None
         for attempt in range(3):
             try:
@@ -241,41 +326,46 @@ class Gateway:
                     await asyncio.sleep(1)
         if target_writer is None:
             try:
-                client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                client_writer.write(self._plain_response("HTTP/1.1 502 Bad Gateway"))
                 await client_writer.drain()
             except (ConnectionError, OSError):
                 pass
-            _record(self.project, ip, "upstream-unavailable", "502", len(head), 0,
-                    int((time.time() - started) * 1000), False)
             client_writer.close()
+            _record(self.project, ip, "upstream-unavailable", "502", bytes_in, 0,
+                    int((time.time() - started) * 1000), False)
             return
 
-        request_line_box: list = []
         status_line_box: list = []
-        counters = {"in": 0, "out": 0}
-        if leftover:
-            counters["in"] += len(leftover)
-            line = self._first_line(leftover)
-            if line:
-                request_line_box.append(line)
-            target_writer.write(leftover)
-            await target_writer.drain()
-
-        to_target = self._pump(client_reader, target_writer, request_line_box, counters, "in")
-        to_client = self._pump(target_reader, client_writer, status_line_box, counters, "out")
-        await asyncio.gather(to_target, to_client)
+        bytes_out = 0
         try:
-            target_writer.close()
-            client_writer.close()
-        except Exception:
+            target_writer.write(self._rewrite_head(head_full, self.target_port) + bytes(body))
+            await target_writer.drain()
+            while True:
+                data = await target_reader.read(65536)
+                if not data:
+                    break
+                if not status_line_box:
+                    line = self._first_line(data)
+                    if line:
+                        status_line_box.append(line)
+                bytes_out += len(data)
+                client_writer.write(data)
+                await client_writer.drain()
+        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError, OSError):
             pass
+        finally:
+            try:
+                target_writer.close()
+                client_writer.close()
+            except Exception:
+                pass
         _record(
             self.project,
             ip,
-            request_line_box[0] if request_line_box else "",
+            request_line,
             status_line_box[0] if status_line_box else "",
-            counters.get("in", 0),
-            counters.get("out", 0),
+            bytes_in,
+            bytes_out,
             int((time.time() - started) * 1000),
             False,
         )

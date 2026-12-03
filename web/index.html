@@ -383,7 +383,7 @@ function renderCards() {
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
       <div class="ep"><label>文档</label><input type="text" readonly value="${esc(ep.docs || "")}">
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="hint">${ep.via_tunnel ? "经 frp 公网隧道访问" : "仅本机访问（隧道未启用）"}</div>
+      <div class="hint">${ep.via_tunnel ? "经 frp 公网隧道访问" : "仅本机访问（隧道未启用）"}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
       <div class="actions">
         ${running
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`

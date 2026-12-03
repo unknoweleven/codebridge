@@ -155,6 +155,116 @@ class TestRealIpAndBlocking:
         gw.stop()
 
 
+class TestHostRewriteAndAuth:
+    @pytest.fixture()
+    def capturing_upstream(self):
+        captured = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _handle(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                captured["host"] = self.headers.get("Host")
+                captured["auth"] = self.headers.get("Authorization")
+                captured["body"] = body
+                captured["method"] = self.command
+                out = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            do_GET = do_POST = _handle
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield server.server_address[1], captured
+        server.shutdown()
+
+    def _request(self, port, method="GET", body=b"", headers=None):
+        head = f"{method} /mcp HTTP/1.1\r\nHost: vps.example.com:19201\r\n"
+        for key, value in (headers or {}).items():
+            head += f"{key}: {value}\r\n"
+        head += f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(head.encode() + body)
+            chunks = []
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+        return b"".join(chunks)
+
+    def test_host_header_rewritten(self, access_db, capturing_upstream):
+        target_port, captured = capturing_upstream
+        gw = Gateway(listen_port=free_port(), target_port=target_port, project="p")
+        assert gw.start()
+        try:
+            resp = self._request(gw.listen_port)
+            assert b"200" in resp.split(b"\r\n")[0]
+            assert captured["host"] == f"127.0.0.1:{target_port}"
+        finally:
+            gw.stop()
+
+    def test_post_body_forwarded(self, access_db, capturing_upstream):
+        target_port, captured = capturing_upstream
+        gw = Gateway(listen_port=free_port(), target_port=target_port, project="p")
+        assert gw.start()
+        try:
+            payload = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+            resp = self._request(gw.listen_port, method="POST", body=payload,
+                                 headers={"Content-Type": "application/json"})
+            assert b"200" in resp.split(b"\r\n")[0]
+            assert captured["method"] == "POST"
+            assert captured["body"] == payload
+        finally:
+            gw.stop()
+
+    def test_api_key_enforced(self, access_db, capturing_upstream):
+        target_port, captured = capturing_upstream
+        gw = Gateway(listen_port=free_port(), target_port=target_port,
+                     project="p", api_key="s3cret")
+        assert gw.start()
+        try:
+            resp = self._request(gw.listen_port)
+            assert b"401" in resp.split(b"\r\n")[0]
+            assert b"WWW-Authenticate: Bearer" in resp
+
+            resp = self._request(gw.listen_port, headers={"Authorization": "Bearer wrong"})
+            assert b"401" in resp.split(b"\r\n")[0]
+
+            resp = self._request(gw.listen_port, headers={"Authorization": "Bearer s3cret"})
+            assert b"200" in resp.split(b"\r\n")[0]
+            assert captured["auth"] == "Bearer s3cret"
+
+            resp = self._request(gw.listen_port, headers={"X-API-Key": "s3cret"})
+            assert b"200" in resp.split(b"\r\n")[0]
+
+            resp = self._request(gw.listen_port, method="OPTIONS",
+                                 headers={"Origin": "http://x", "Access-Control-Request-Method": "POST"})
+            assert b"401" not in resp.split(b"\r\n")[0]
+        finally:
+            gw.stop()
+
+    def test_no_auth_when_key_empty(self, access_db, capturing_upstream):
+        target_port, _ = capturing_upstream
+        gw = Gateway(listen_port=free_port(), target_port=target_port,
+                     project="p", api_key="")
+        assert gw.start()
+        try:
+            resp = self._request(gw.listen_port)
+            assert b"200" in resp.split(b"\r\n")[0]
+        finally:
+            gw.stop()
+
+
 class TestLifecycle:
     def test_stop_releases_port(self, access_db, upstream):
         port = free_port()

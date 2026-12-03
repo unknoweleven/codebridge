@@ -21,8 +21,8 @@ from app.process_manager import ProcessManager  # noqa: E402
 APP_PORT = 8399
 BASE = f"http://127.0.0.1:{APP_PORT}"
 PROJECTS = {
-    "proj1": {"path": "/tmp/e2e/proj1", "gw_rest": 8123, "gw_mcp": 9201},
-    "proj2": {"path": "/tmp/e2e/proj2", "gw_rest": 8124, "gw_mcp": 9202},
+    "proj1": {"path": "/tmp/e2e/proj1", "gw_rest": 8123, "gw_mcp": 9201, "api_key": "e2ekey"},
+    "proj2": {"path": "/tmp/e2e/proj2", "gw_rest": 8124, "gw_mcp": 9202, "api_key": ""},
 }
 
 failures: list[str] = []
@@ -46,14 +46,54 @@ def req(method: str, url: str, body: dict | None = None, timeout: float = 10) ->
         return e.code, e.read().decode()
 
 
-def http_get(url: str, timeout: float = 5) -> tuple[int, str]:
+def http_get(url: str, timeout: float = 5, headers: dict | None = None) -> tuple[int, str]:
+    r = urllib.request.Request(url, headers=headers or {})
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
             return resp.status, resp.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
     except Exception:
         return 0, ""
+
+
+def mcp_handshake(port: int, host_header: str, api_key: str = "") -> tuple[int, int, str]:
+    """Full MCP initialize -> initialized -> tools/list through a gateway.
+
+    Returns (http_status, tool_count, session_id_or_error)."""
+    headers = {"Host": host_header, "Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    def post(payload, timeout=30):
+        r = urllib.request.Request(f"http://127.0.0.1:{port}/mcp",
+                                   data=json.dumps(payload).encode(), method="POST",
+                                   headers=headers)
+        try:
+            with urllib.request.urlopen(r, timeout=timeout) as resp:
+                return resp.status, dict(resp.headers), resp.read().decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode(errors="replace")
+
+    st, hdrs, body = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2024-11-05", "capabilities": {},
+        "clientInfo": {"name": "e2e", "version": "0"}}})
+    if st != 200:
+        return st, 0, body[:120]
+    sid = hdrs.get("mcp-session-id") or hdrs.get("Mcp-Session-Id") or ""
+    headers["mcp-session-id"] = sid
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    st, _, body = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tools = 0
+    for ev in body.split("data:")[1:]:
+        try:
+            obj = json.loads(ev.strip().splitlines()[0])
+            if obj.get("id") == 2:
+                tools = len(obj["result"]["tools"])
+        except Exception:
+            pass
+    return st, tools, sid
 
 
 def port_open(port: int) -> bool:
@@ -78,7 +118,8 @@ def main() -> None:
     try:
         for name, info in PROJECTS.items():
             code, body = req("POST", f"{BASE}/api/projects", {
-                "name": name, "path": info["path"], "api_key": "", "start": True,
+                "name": name, "path": info["path"],
+                "api_key": info["api_key"], "start": True,
             }, timeout=240)
             check(f"add {name}", code == 200, body[:200])
 
@@ -99,12 +140,31 @@ def main() -> None:
         check("proj1 rest endpoint", eps["proj1"]["rest"] == "http://127.0.0.1:8123", str(eps))
 
         for name, info in PROJECTS.items():
-            code, body = http_get(f"http://127.0.0.1:{info['gw_rest']}/docs")
+            auth = {"Authorization": f"Bearer {info['api_key']}"} if info["api_key"] else None
+            code, body = http_get(f"http://127.0.0.1:{info['gw_rest']}/docs", headers=auth)
             check(f"{name} REST docs via gateway {info['gw_rest']}", code == 200,
                   f"status={code}")
-            code, _ = http_get(f"http://127.0.0.1:{info['gw_mcp']}/mcp")
-            check(f"{name} MCP gateway reachable {info['gw_mcp']}", code != 0,
-                  f"status={code}")
+
+        st, tools, sid = mcp_handshake(PROJECTS["proj1"]["gw_mcp"],
+                                       "vps.example.com:19201", "e2ekey")
+        check("proj1 MCP handshake via gateway with simulated tunnel Host", st == 200,
+              f"status={st} {sid}")
+        check("proj1 full toolset exposed (agent-interface tools)", tools >= 15,
+              f"tools={tools}")
+
+        st, tools, sid = mcp_handshake(PROJECTS["proj2"]["gw_mcp"],
+                                       "other.example.com:19202")
+        check("proj2 MCP handshake via gateway with simulated tunnel Host", st == 200,
+              f"status={st} {sid}")
+
+        code, _ = http_get(f"http://127.0.0.1:{PROJECTS['proj1']['gw_mcp']}/mcp")
+        check("proj1 MCP gateway rejects requests without api_key", code == 401,
+              f"status={code}")
+        code, _ = http_get(f"http://127.0.0.1:{PROJECTS['proj1']['gw_mcp']}/mcp",
+                           headers={"Authorization": "Bearer e2ekey"})
+        check("proj1 MCP gateway forwards Bearer-authed request to serena (406 = serena Accept check, past auth)",
+              code in (200, 202, 400, 405, 406, 426),
+              f"status={code}")
 
         deadline = time.time() + 8
         while time.time() < deadline:
@@ -152,7 +212,8 @@ def main() -> None:
     if failures:
         print(f"E2E FAILED: {failures}")
         sys.exit(1)
-    print("E2E PASSED: 2 projects in parallel, isolated stop, attribution, diagnostics")
+    print("E2E PASSED: 2 projects parallel, MCP handshake with tunnel Host, full toolset, "
+          "api_key enforcement, isolated stop, attribution, diagnostics")
 
 
 if __name__ == "__main__":

@@ -64,6 +64,7 @@ class TestCommands:
         cmd = generators.serena_command(project)
         assert "start-mcp-server" in cmd
         assert "--transport" in cmd and "streamable-http" in cmd
+        assert "--agent-interface" in cmd and "tools" in cmd
         assert "--port" in cmd and "9121" in cmd
         assert "--project" in cmd and "/code/proj0" in cmd
 
