@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import shlex
+import sys
+
+from . import paths
+
+
+def uv_prefix() -> list[str]:
+    exe = "uv.exe" if sys.platform == "win32" else "uv"
+    return [paths.bundled(exe), "tool", "run"]
 
 
 def serena_command(cfg: dict) -> list[str]:
     port = cfg["ports"]["serena"]
     project = cfg.get("project_path") or ""
     cmd = [
-        "uvx",
+        *uv_prefix(),
         "--from",
         "git+https://github.com/oraios/serena",
         "serena",
@@ -26,7 +34,7 @@ def serena_command(cfg: dict) -> list[str]:
 
 def mcpo_command(cfg: dict) -> list[str]:
     serena_url = f"http://127.0.0.1:{cfg['ports']['serena']}/mcp"
-    cmd = ["uvx", "mcpo", "--port", str(cfg["ports"]["mcpo"])]
+    cmd = [*uv_prefix(), "mcpo", "--port", str(cfg["ports"]["mcpo"])]
     if cfg.get("api_key"):
         cmd += ["--api-key", cfg["api_key"]]
     cmd += ["--", serena_url]
@@ -34,8 +42,8 @@ def mcpo_command(cfg: dict) -> list[str]:
 
 
 def frpc_command(cfg: dict) -> list[str]:
-    frpc_path = cfg.get("frpc_path") or "bundled/frpc.exe"
-    return [frpc_path, "-c", str(_frpc_config_path())]
+    frpc = paths.bundled("frpc.exe" if sys.platform == "win32" else "frpc")
+    return [frpc, "-c", str(_frpc_config_path())]
 
 
 def _frpc_config_path():
@@ -78,5 +86,5 @@ def preview_commands(cfg: dict) -> dict[str, str]:
     return {
         "serena": shlex.join(serena_command(cfg)),
         "mcpo": shlex.join(mcpo_command(cfg)),
-        "frpc": shlex.join(frpc_command(cfg)) if cfg["frp"].get("enabled") else "(disabled)",
+        "frpc": shlex.join(frpc_command(cfg)) if cfg.get("frp", {}).get("enabled") else "(disabled)",
     }

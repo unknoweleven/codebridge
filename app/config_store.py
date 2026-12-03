@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 from typing import Any
 
 import yaml
 
-CONFIG_FILE = Path(__file__).resolve().parent.parent / "config.yaml"
+from .paths import base_dir
+
+CONFIG_FILE = base_dir() / "config.yaml"
 
 DEFAULTS: dict[str, Any] = {
     "project_path": "",

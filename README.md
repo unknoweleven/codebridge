@@ -27,16 +27,22 @@ python -m app.main            # 打开桌面窗口（pywebview）
 python -m app.main --headless # 无界面，浏览器访问 http://127.0.0.1:8300
 ```
 
-不打包快速验证链路：`.\start.ps1 -ProjectPath D:\projects\my-repo`
+源码运行需要：已安装 [uv](https://docs.astral.sh/uv/)（用于拉起 serena 和 mcpo）；
+便携版 zip 无此要求（构建时已内嵌 uv 与 frpc）。
 
-前置条件：已安装 [uv](https://docs.astral.sh/uv/)（用于拉起 serena 和 mcpo）。
+## 打包（便携版 zip，无安装器）
 
-## 打包
+在 Windows 构建机上执行一次：
 
-1. `pyinstaller codebridge.spec` → `dist/CodeBridge/`
-2. 把 `frpc.exe` 放进 `bundled/`
-3. （可选）用 [Inno Setup](https://jrsoftware.org/isinfo.php) 编译 `installer.iss` 生成安装包
-4. 正式分发请配置代码签名，避免 Windows SmartScreen 拦截
+```powershell
+.\build.ps1
+```
+
+脚本会自动：创建虚拟环境 → 下载 `frpc.exe` 和 `uv.exe` 到 `bundled/` → PyInstaller 冻结
+Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
+
+最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可，**无需安装 Python、uv、frp 或任何依赖**。
+正式分发建议配置代码签名，避免 Windows SmartScreen 拦截。
 
 ## 安全注意
 

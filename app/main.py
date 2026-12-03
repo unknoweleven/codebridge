@@ -8,6 +8,7 @@ import uvicorn
 
 from .api import build_router
 from .config_store import ConfigStore
+from .paths import resource_dir
 from .process_manager import ProcessManager
 
 
@@ -19,7 +20,7 @@ def create_app():
     manager = ProcessManager()
     app = FastAPI(title="CodeBridge", docs_url=None, redoc_url=None)
     app.include_router(build_router(store, manager))
-    app.mount("/", StaticFiles(directory="web", html=True), name="web")
+    app.mount("/", StaticFiles(directory=str(resource_dir() / "web"), html=True), name="web")
     atexit.register(manager.shutdown)
     return app
 
