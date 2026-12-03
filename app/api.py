@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from . import generators
 from .checks import run_checks
+from .config_store import auto_ports, validate
 from .config_store import ConfigStore
 from .diagnostics import collect as collect_diagnostics
 from .gateway import clear_access_log, query_access
@@ -17,12 +18,44 @@ class ConfigModel(BaseModel):
     model_config = {"extra": "allow"}
 
 
-class PathModel(BaseModel):
+class NameModel(BaseModel):
+    name: str
+
+
+class AddProjectModel(BaseModel):
+    name: str
     path: str
+    enabled: bool = True
+    api_key: str = ""
+    start: bool = True
+    ports: dict | None = None
+
+
+class UpdateProjectModel(BaseModel):
+    name: str
+    path: str | None = None
+    enabled: bool | None = None
+    api_key: str | None = None
+    ports: dict | None = None
 
 
 def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     router = APIRouter(prefix="/api")
+
+    def project_list(cfg: dict) -> list[dict]:
+        status = manager.status()["projects"]
+        return [
+            {
+                "name": p["name"],
+                "path": p["path"],
+                "enabled": p.get("enabled", True),
+                "api_key": p.get("api_key", ""),
+                "ports": p["ports"],
+                "endpoints": generators.project_endpoints(cfg, p),
+                "status": status.get(p["name"], {}),
+            }
+            for p in cfg["projects"]
+        ]
 
     @router.get("/version")
     def get_version() -> dict:
@@ -31,84 +64,116 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/config")
     def get_config() -> dict:
         cfg = store.load()
-        return {"config": cfg, "commands": generators.preview_commands(cfg)}
+        return {"config": cfg, "validation": validate(cfg), "projects": project_list(cfg)}
 
     @router.put("/config")
     def put_config(model: ConfigModel) -> dict:
-        if manager.status():
-            raise HTTPException(409, "stop running services before changing config")
-        cfg = store.save(model.model_dump())
-        return {"config": cfg, "commands": generators.preview_commands(cfg)}
-
-    @router.get("/projects")
-    def get_projects() -> dict:
-        cfg = store.load()
-        return {"projects": cfg["projects"], "active": cfg["active_project"]}
+        old = store.load()
+        new = store.save(model.model_dump())
+        errors = validate(new)
+        if errors:
+            store.save(old)
+            raise HTTPException(400, "; ".join(errors))
+        manager.set_blocked(new["security"].get("blocked_ips", []))
+        manager.reconcile(old, new)
+        return {"config": new, "validation": [],
+                "projects": project_list(new), "status": manager.status()}
 
     @router.post("/projects")
-    def add_project(model: PathModel) -> dict:
-        cfg = store.load()
-        path = model.path.strip()
-        if not path:
+    def add_project(model: AddProjectModel) -> dict:
+        old = store.load()
+        name = model.name.strip()
+        if not name:
+            raise HTTPException(400, "name is required")
+        if any(p["name"] == name for p in old["projects"]):
+            raise HTTPException(409, f"project name already exists: {name}")
+        if not model.path.strip():
             raise HTTPException(400, "path is required")
-        if path not in cfg["projects"]:
-            cfg["projects"].append(path)
-        if not cfg["active_project"]:
-            cfg["active_project"] = path
-        store.save(cfg)
-        return {"projects": cfg["projects"], "active": cfg["active_project"]}
+        project = {
+            "name": name,
+            "path": model.path.strip(),
+            "enabled": model.enabled,
+            "api_key": model.api_key,
+            "ports": auto_ports(index=len(old["projects"]), overrides=model.ports, frp=old["frp"]),
+        }
+        new = store.save({**old, "projects": old["projects"] + [project]})
+        errors = validate(new)
+        if errors:
+            store.save(old)
+            raise HTTPException(400, "; ".join(errors))
+        if model.start and model.enabled:
+            manager.start_project(new, project)
+        manager._sync_frpc(new)
+        return {"projects": project_list(new), "status": manager.status()}
+
+    @router.put("/projects")
+    def update_project(model: UpdateProjectModel) -> dict:
+        old = store.load()
+        target = next((p for p in old["projects"] if p["name"] == model.name), None)
+        if target is None:
+            raise HTTPException(404, f"project not found: {model.name}")
+        if model.path is not None:
+            target["path"] = model.path.strip()
+        if model.enabled is not None:
+            target["enabled"] = model.enabled
+        if model.api_key is not None:
+            target["api_key"] = model.api_key
+        if model.ports:
+            target["ports"] = {**target["ports"], **model.ports}
+        new = store.save(old)
+        errors = validate(new)
+        if errors:
+            store.save(old)
+            raise HTTPException(400, "; ".join(errors))
+        manager.reconcile(old, new)
+        return {"projects": project_list(new), "status": manager.status()}
 
     @router.delete("/projects")
-    def remove_project(model: PathModel) -> dict:
-        cfg = store.load()
-        path = model.path.strip()
-        if path in cfg["projects"]:
-            cfg["projects"].remove(path)
-        if cfg["active_project"] == path:
-            cfg["active_project"] = cfg["projects"][0] if cfg["projects"] else ""
-        store.save(cfg)
-        return {"projects": cfg["projects"], "active": cfg["active_project"]}
+    def delete_project(model: NameModel) -> dict:
+        old = store.load()
+        if not any(p["name"] == model.name for p in old["projects"]):
+            raise HTTPException(404, f"project not found: {model.name}")
+        manager.stop_project(model.name)
+        new = store.save({**old, "projects": [p for p in old["projects"] if p["name"] != model.name]})
+        manager._sync_frpc(new)
+        return {"projects": project_list(new), "status": manager.status()}
 
-    @router.post("/projects/activate")
-    def activate_project(model: PathModel) -> dict:
+    @router.post("/projects/start")
+    def start_project(model: NameModel) -> dict:
         cfg = store.load()
-        if model.path not in cfg["projects"]:
-            raise HTTPException(404, "project not found")
-        cfg["active_project"] = model.path
-        store.save(cfg)
-        restarted = False
-        if manager.status():
-            manager.start_all(cfg)
-            restarted = True
-        return {
-            "projects": cfg["projects"],
-            "active": cfg["active_project"],
-            "restarted": restarted,
-        }
+        project = next((p for p in cfg["projects"] if p["name"] == model.name), None)
+        if project is None:
+            raise HTTPException(404, f"project not found: {model.name}")
+        manager.start_project(cfg, project)
+        return {"status": manager.status()}
+
+    @router.post("/projects/stop")
+    def stop_project(model: NameModel) -> dict:
+        manager.stop_project(model.name)
+        return {"status": manager.status()}
 
     @router.post("/start")
-    def start() -> dict:
+    def start_all() -> dict:
         cfg = store.load()
-        if not cfg.get("active_project"):
-            raise HTTPException(400, "no active project: add one first")
-        cfg["project_path"] = cfg["active_project"]
+        if not cfg["projects"]:
+            raise HTTPException(400, "no projects configured")
         manager.start_all(cfg)
-        return {"status": manager.status(), "ready": manager.readiness()}
+        return {"status": manager.status()}
 
     @router.post("/stop")
-    def stop() -> dict:
+    def stop_all() -> dict:
         manager.stop_all()
         return {"status": manager.status()}
 
     @router.get("/status")
     def status() -> dict:
-        return {"status": manager.status(), "ready": manager.readiness()}
+        return manager.status()
 
-    @router.get("/logs/{name}")
-    def logs(name: str) -> dict:
-        if name not in ("serena", "mcpo", "frpc"):
+    @router.get("/logs")
+    def logs(project: str, comp: str) -> dict:
+        if comp not in ("serena", "mcpo", "frpc"):
             raise HTTPException(404, "unknown component")
-        return {"name": name, "lines": manager.logs(name)}
+        return {"project": project, "comp": comp, "lines": manager.logs(project, comp)}
 
     @router.get("/check")
     def check() -> dict:
@@ -123,34 +188,33 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         return collect_diagnostics(store, manager)
 
     @router.get("/access")
-    def access(limit: int = 100) -> dict:
-        data = query_access(min(limit, 500))
-        cfg = store.load()
-        data["blocked_ips"] = cfg.get("blocked_ips", [])
+    def access(limit: int = 100, project: str | None = None) -> dict:
+        data = query_access(min(limit, 500), project)
+        data["blocked_ips"] = store.load()["security"].get("blocked_ips", [])
         return data
 
     @router.post("/access/block")
-    def block_ip(model: PathModel) -> dict:
-        ip = model.path.strip()
+    def block_ip(model: NameModel) -> dict:
+        ip = model.name.strip()
         if not ip:
             raise HTTPException(400, "ip is required")
         cfg = store.load()
-        if ip not in cfg["blocked_ips"]:
-            cfg["blocked_ips"].append(ip)
+        blocked = cfg["security"].setdefault("blocked_ips", [])
+        if ip not in blocked:
+            blocked.append(ip)
         store.save(cfg)
-        if manager.gateway:
-            manager.blocked_ips.add(ip)
-        return {"blocked_ips": cfg["blocked_ips"]}
+        manager.set_blocked(blocked)
+        return {"blocked_ips": blocked}
 
     @router.post("/access/unblock")
-    def unblock_ip(model: PathModel) -> dict:
+    def unblock_ip(model: NameModel) -> dict:
         cfg = store.load()
-        if model.path in cfg["blocked_ips"]:
-            cfg["blocked_ips"].remove(model.path)
+        blocked = cfg["security"].setdefault("blocked_ips", [])
+        if model.name in blocked:
+            blocked.remove(model.name)
         store.save(cfg)
-        if manager.gateway:
-            manager.blocked_ips.discard(model.path)
-        return {"blocked_ips": cfg["blocked_ips"]}
+        manager.set_blocked(blocked)
+        return {"blocked_ips": blocked}
 
     @router.post("/access/clear")
     def clear_access() -> dict:

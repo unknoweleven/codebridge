@@ -39,16 +39,14 @@ def _tool_version(cmd: list[str]) -> str:
 def _recent_errors(limit: int = 10) -> list[str]:
     errors: list[str] = []
     log_dir = paths.log_dir()
-    for name in ("serena", "mcpo", "frpc"):
-        path = log_dir / f"{name}.log"
-        if not path.exists():
-            continue
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
-        except OSError:
-            continue
-        hits = [f"{name}: {line.strip()}" for line in lines if ERROR_PATTERN.search(line)]
-        errors.extend(hits[-limit:])
+    if log_dir.exists():
+        for path in sorted(log_dir.glob("*.log")):
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]
+            except OSError:
+                continue
+            hits = [f"{path.stem}: {line.strip()}" for line in lines if ERROR_PATTERN.search(line)]
+            errors.extend(hits[-limit:])
     return errors[-limit:]
 
 
@@ -58,20 +56,20 @@ def _config_warnings(cfg: dict) -> list[str]:
     if frp.get("enabled"):
         if not frp.get("server_addr"):
             warnings.append("frp enabled but server_addr is empty")
-        if frp.get("use_stcp") and not frp.get("secret_key"):
-            warnings.append("stcp enabled but secret_key is empty")
-        if not frp.get("use_stcp") and not frp.get("remote_port"):
-            warnings.append("tcp mode but remote_port is 0")
-    if not cfg.get("api_key"):
-        warnings.append("api_key is empty: anyone who can reach the gateway can use it")
-    if not cfg.get("ui_password"):
+        if not frp.get("token"):
+            warnings.append("frp token is empty: anyone who can reach frps ports can connect")
+    else:
+        warnings.append("frp is disabled: agents outside this machine cannot connect")
+    if not cfg["security"].get("ui_password"):
         warnings.append("ui_password is empty: config UI has no login")
+    for proj in cfg["projects"]:
+        if proj.get("enabled", True) and not proj.get("api_key"):
+            warnings.append(f"{proj['name']}: api_key is empty, gateway is open to anyone who can reach it")
     return warnings
 
 
 def collect(store: ConfigStore, manager: ProcessManager) -> dict:
     cfg = store.load()
-    ports = cfg["ports"]
 
     if paths.is_windows():
         uv_exe, frpc_exe = paths.bundled("uv.exe"), paths.bundled("frpc.exe")
@@ -79,6 +77,16 @@ def collect(store: ConfigStore, manager: ProcessManager) -> dict:
         uv_exe, frpc_exe = paths.bundled("uv"), paths.bundled("frpc")
     uv_version = _tool_version([uv_exe, "--version"])
     frpc_version = _tool_version([frpc_exe, "--version"]) if "frpc" in frpc_exe else "not found"
+
+    projects_health = {}
+    for proj in cfg["projects"]:
+        ports = proj["ports"]
+        projects_health[proj["name"]] = {
+            "serena": _probe(f"http://127.0.0.1:{ports['serena']}/mcp"),
+            "mcpo": _probe(f"http://127.0.0.1:{ports['mcpo_internal']}/docs"),
+            "gateway_mcp": _probe(f"http://127.0.0.1:{ports['gw_mcp']}/", timeout=1.0),
+            "gateway_rest": _probe(f"http://127.0.0.1:{ports['gw_rest']}/", timeout=1.0),
+        }
 
     return {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -89,11 +97,7 @@ def collect(store: ConfigStore, manager: ProcessManager) -> dict:
         },
         "tools": {"uv": uv_version, "frpc": frpc_version},
         "processes": manager.status(),
-        "health": {
-            "serena": _probe(f"http://127.0.0.1:{ports['serena']}/mcp"),
-            "mcpo": _probe(f"http://127.0.0.1:{ports.get('mcpo_internal', 8124)}/docs"),
-            "gateway_port_open": _probe(f"http://127.0.0.1:{ports['mcpo']}/", timeout=1.0),
-        },
+        "projects_health": projects_health,
         "config_warnings": _config_warnings(cfg),
         "recent_errors": _recent_errors(),
     }

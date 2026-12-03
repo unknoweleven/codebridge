@@ -1,0 +1,240 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api import build_router
+from app.config_store import ConfigStore, auto_ports
+from app.main import create_app
+from app.process_manager import ProcessManager
+
+
+class FakeManager:
+    def __init__(self):
+        self.calls = []
+        self.blocked_ips = set()
+        self.running = set()
+
+    def _log(self, event, **kw):
+        self.calls.append((event, kw))
+
+    def status(self):
+        projects = {
+            name: {"serena": True, "mcpo": True, "gateway": True,
+                   "ready": {"serena": True, "mcpo": True}}
+            for name in self.running
+        }
+        return {"projects": projects, "frpc": False}
+
+    def set_blocked(self, ips):
+        self._log("set_blocked", ips=list(ips))
+        self.blocked_ips = set(ips)
+
+    def reconcile(self, old, new):
+        self._log("reconcile", old=[p["name"] for p in old["projects"]],
+                  new=[p["name"] for p in new["projects"]])
+        self.running = {p["name"] for p in new["projects"]
+                        if p.get("enabled", True)} & self.running
+
+    def start_project(self, cfg, project):
+        self._log("start_project", name=project["name"])
+        self.running.add(project["name"])
+
+    def stop_project(self, name):
+        self._log("stop_project", name=name)
+        self.running.discard(name)
+
+    def _sync_frpc(self, cfg):
+        self._log("sync_frpc", n=len(cfg["projects"]))
+
+    def start_all(self, cfg):
+        self._log("start_all")
+        for p in cfg["projects"]:
+            self.running.add(p["name"])
+
+    def stop_all(self):
+        self._log("stop_all")
+        self.running.clear()
+
+    def shutdown(self):
+        self.stop_all()
+
+    def logs(self, name, comp):
+        return [f"log {name} {comp}"]
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    import app.config_store as cs
+    import app.gateway as gw
+    monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+    monkeypatch.setattr(gw, "DB_PATH", tmp_path / "access.db")
+    store = ConfigStore()
+    manager = FakeManager()
+    app = create_app(store, manager)
+    client = TestClient(app)
+    client.manager = manager
+    yield client
+
+
+def sample_body(name="projA", start=False, ports=None):
+    return {
+        "name": name,
+        "path": f"/code/{name}",
+        "api_key": "k1",
+        "start": start,
+        "ports": ports,
+    }
+
+
+class TestProjectCrud:
+    def test_add_assigns_ports_and_starts(self, client):
+        r = client.post("/api/projects", json=sample_body(start=True))
+        assert r.status_code == 200
+        p = r.json()["projects"][0]
+        assert p["ports"] == auto_ports(0)
+        assert p["endpoints"]["mcp"] == "http://127.0.0.1:9201/mcp"
+        assert p["status"]["serena"] is True
+        assert ("start_project", {"name": "projA"}) in client.manager.calls
+        assert ("sync_frpc", {"n": 1}) in client.manager.calls
+
+    def test_add_duplicate_name_409(self, client):
+        client.post("/api/projects", json=sample_body())
+        assert client.post("/api/projects", json=sample_body()).status_code == 409
+
+    def test_add_second_project_ports_offset(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        r = client.post("/api/projects", json=sample_body("b"))
+        ports = r.json()["projects"][1]["ports"]
+        assert ports["serena"] == 9122
+        assert ports["gw_rest"] == 8124
+
+    def test_update_ports_reconcile_only(self, client):
+        client.post("/api/projects", json=sample_body("a", start=True))
+        client.post("/api/projects", json=sample_body("b", start=True))
+        client.manager.calls.clear()
+        r = client.put("/api/projects", json={"name": "a", "ports": {"serena": 9500}})
+        assert r.status_code == 200
+        assert ("reconcile",) in [ (c[0],) for c in client.manager.calls ]
+        assert ("start_project", {"name": "b"}) not in client.manager.calls
+
+    def test_update_ports_persisted(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        client.put("/api/projects", json={"name": "a", "ports": {"gw_rest": 8999}})
+        cfg = client.get("/api/config").json()["config"]
+        proj = next(p for p in cfg["projects"] if p["name"] == "a")
+        assert proj["ports"]["gw_rest"] == 8999
+
+    def test_update_missing_404(self, client):
+        assert client.put("/api/projects", json={"name": "nope"}).status_code == 404
+
+    def test_delete_stops_and_syncs(self, client):
+        client.post("/api/projects", json=sample_body("a", start=True))
+        client.manager.calls.clear()
+        r = client.request("DELETE", "/api/projects", json={"name": "a"})
+        assert r.status_code == 200
+        assert r.json()["projects"] == []
+        assert ("stop_project", {"name": "a"}) in client.manager.calls
+        assert ("sync_frpc", {"n": 0}) in client.manager.calls
+
+    def test_delete_missing_404(self, client):
+        assert client.request("DELETE", "/api/projects",
+                              json={"name": "nope"}).status_code == 404
+
+    def test_start_stop_endpoints(self, client):
+        client.post("/api/projects", json=sample_body("a", start=False))
+        assert client.post("/api/projects/start", json={"name": "a"}).status_code == 200
+        assert client.manager.running == {"a"}
+        client.post("/api/projects/stop", json={"name": "a"})
+        assert client.manager.running == set()
+
+    def test_stop_one_project_other_survives(self, client):
+        client.post("/api/projects", json=sample_body("a", start=True))
+        client.post("/api/projects", json=sample_body("b", start=True))
+        client.post("/api/projects/stop", json={"name": "a"})
+        assert "a" not in client.manager.running
+        assert "b" in client.manager.running
+
+
+class TestConfigEndpoint:
+    def test_put_config_invalid_port_rolls_back(self, client):
+        client.post("/api/projects", json=sample_body("a", ports={"serena": 8300}))
+        before = client.get("/api/config").json()["config"]
+        r = client.put("/api/config", json={
+            "projects": [
+                {"name": "a", "path": "/code/projA", "enabled": True, "api_key": "k1",
+                 "ports": {**auto_ports(0), "serena": 8300}},
+                {"name": "b", "path": "/code/b", "enabled": True, "api_key": "",
+                 "ports": {**auto_ports(1), "serena": 8300}},
+            ]
+        })
+        assert r.status_code == 400
+        assert client.get("/api/config").json()["config"] == before
+
+    def test_put_config_reconciles(self, client):
+        client.post("/api/projects", json=sample_body("a", start=True))
+        client.manager.calls.clear()
+        cfg = client.get("/api/config").json()["config"]
+        r = client.put("/api/config", json=cfg)
+        assert r.status_code == 200
+        assert any(c[0] == "reconcile" for c in client.manager.calls)
+
+    def test_blocked_ips_flow_to_manager(self, client):
+        client.post("/api/access/block", json={"name": "6.6.6.6"})
+        assert "6.6.6.6" in client.manager.blocked_ips
+        client.post("/api/access/unblock", json={"name": "6.6.6.6"})
+        assert "6.6.6.6" not in client.manager.blocked_ips
+
+    def test_security_password_saved(self, client):
+        r = client.put("/api/config", json={"security": {"ui_password": "pw", "blocked_ips": []}})
+        assert r.status_code == 200
+        assert r.json()["config"]["security"]["ui_password"] == "pw"
+        assert client.get("/api/config").status_code == 401
+        import base64
+        header = {"Authorization": "Basic " + base64.b64encode(b"user:pw").decode()}
+        cfg = client.get("/api/config", headers=header).json()["config"]
+        assert cfg["security"]["ui_password"] == "pw"
+
+
+class TestAuth:
+    def test_password_protects_ui_and_api(self, tmp_path, monkeypatch):
+        import app.config_store as cs
+        import app.gateway as gw
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        monkeypatch.setattr(gw, "DB_PATH", tmp_path / "access.db")
+        store = ConfigStore()
+        store.save({"security": {"ui_password": "secret", "blocked_ips": []}})
+        app = create_app(store, FakeManager())
+        client = TestClient(app)
+        assert client.get("/api/status").status_code == 401
+        assert client.get("/").status_code == 401
+        import base64
+        header = {"Authorization": "Basic " + base64.b64encode(b"user:secret").decode()}
+        assert client.get("/api/status", headers=header).status_code == 200
+
+
+class TestMisc:
+    def test_version(self, client):
+        assert client.get("/api/version").json()["version"] == __import__("app").version.__version__
+
+    def test_preview_frpc(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        toml = client.get("/api/preview/frpc").json()["toml"]
+        assert "cb-a-mcp" in toml
+
+    def test_logs_endpoint(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        r = client.get("/api/logs", params={"project": "a", "comp": "serena"})
+        assert r.status_code == 200
+        assert r.json()["lines"] == ["log a serena"]
+
+    def test_logs_bad_comp_404(self, client):
+        assert client.get("/api/logs", params={"project": "a", "comp": "nope"}).status_code == 404
+
+    def test_start_all_empty_400(self, client):
+        assert client.post("/api/start").status_code == 400
+
+    def test_diagnostics_endpoint(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        r = client.get("/api/diagnostics")
+        assert r.status_code == 200
+        body = r.json()
+        assert "projects_health" in body and "config_warnings" in body

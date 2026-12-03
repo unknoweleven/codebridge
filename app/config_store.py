@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 import threading
 from typing import Any
 
@@ -9,26 +11,122 @@ from .paths import base_dir
 
 CONFIG_FILE = base_dir() / "config.yaml"
 
+PROJECT_PORT_KEYS = ("serena", "mcpo_internal", "gw_mcp", "gw_rest", "remote_mcp", "remote_rest")
+
 DEFAULTS: dict[str, Any] = {
     "projects": [],
-    "active_project": "",
-    "project_path": "",
-    "ports": {"serena": 9121, "mcpo": 8123, "mcpo_internal": 8124, "app": 8300},
-    "api_key": "",
-    "ui_password": "",
+    "ports": {"app": 8300},
     "auto_restart": True,
-    "blocked_ips": [],
     "frp": {
         "enabled": False,
         "server_addr": "",
         "server_port": 7000,
         "token": "",
-        "remote_port": 0,
-        "use_stcp": False,
-        "secret_key": "",
         "proxy_protocol": True,
+        "remote_base_mcp": 19201,
+        "remote_base_rest": 18123,
     },
+    "security": {"ui_password": "", "blocked_ips": []},
 }
+
+
+def auto_ports(index: int, overrides: dict | None = None, frp: dict | None = None) -> dict:
+    frp = frp or {}
+    ports = {
+        "serena": 9121 + index,
+        "mcpo_internal": 8200 + index,
+        "gw_mcp": 9201 + index,
+        "gw_rest": 8123 + index,
+        "remote_mcp": (frp.get("remote_base_mcp") or 19201) + index,
+        "remote_rest": (frp.get("remote_base_rest") or 18123) + index,
+    }
+    for key, value in (overrides or {}).items():
+        if value:
+            ports[key] = value
+    return {key: ports[key] for key in PROJECT_PORT_KEYS}
+
+
+def validate(cfg: dict) -> list[str]:
+    errors: list[str] = []
+    frp = cfg["frp"]
+    seen_local: dict[int, str] = {cfg["ports"]["app"]: "app"}
+    seen_remote: dict[int, str] = {}
+    names: set[str] = set()
+    for proj in cfg["projects"]:
+        name = (proj.get("name") or "").strip()
+        if not name:
+            errors.append("a project has no name")
+            continue
+        if name in names:
+            errors.append(f"duplicate project name: {name}")
+        names.add(name)
+        if not (proj.get("path") or "").strip():
+            errors.append(f"{name}: path is empty")
+        for key, value in (proj.get("ports") or {}).items():
+            if not value:
+                continue
+            if key.startswith("remote_"):
+                if frp.get("enabled"):
+                    if value in seen_remote:
+                        errors.append(f"{name}: remote port {key}={value} conflicts with {seen_remote[value]}")
+                    else:
+                        seen_remote[value] = f"{name}.{key}"
+            else:
+                if value in seen_local:
+                    errors.append(f"{name}: local port {key}={value} conflicts with {seen_local[value]}")
+                else:
+                    seen_local[value] = f"{name}.{key}"
+    return errors
+
+
+def _norm_name(path: str, index: int) -> str:
+    base = os.path.basename(os.path.normpath(path or ""))
+    return base or f"project-{index + 1}"
+
+
+def _migrate(data: dict) -> dict:
+    data = _merge(DEFAULTS, data)
+
+    projects = data.get("projects") or []
+    if projects and isinstance(projects[0], str):
+        old_ports = data.get("ports") or {}
+        legacy_api_key = data.get("api_key", "")
+        new_projects = []
+        for i, path in enumerate(projects):
+            overrides = {}
+            if i == 0:
+                overrides = {
+                    "serena": old_ports.get("serena"),
+                    "mcpo_internal": old_ports.get("mcpo_internal"),
+                    "gw_rest": old_ports.get("mcpo"),
+                }
+            new_projects.append({
+                "name": _norm_name(path, i),
+                "path": path,
+                "enabled": True,
+                "api_key": legacy_api_key if i == 0 else "",
+                "ports": auto_ports(i, overrides, data["frp"]),
+            })
+        data["projects"] = new_projects
+    else:
+        for i, proj in enumerate(projects):
+            proj.setdefault("name", _norm_name(proj.get("path", ""), i))
+            proj.setdefault("enabled", True)
+            proj.setdefault("api_key", "")
+            merged_ports = auto_ports(i, proj.get("ports"), data["frp"])
+            for key in PROJECT_PORT_KEYS:
+                if proj.get("ports", {}).get(key):
+                    merged_ports[key] = proj["ports"][key]
+            proj["ports"] = merged_ports
+
+    security = data.setdefault("security", {"ui_password": "", "blocked_ips": []})
+    for legacy in ("ui_password", "blocked_ips"):
+        if legacy in data:
+            security[legacy] = data.pop(legacy)
+
+    for legacy in ("api_key", "ui_password", "blocked_ips", "active_project", "project_path"):
+        data.pop(legacy, None)
+    return data
 
 
 def _merge(base: dict, override: dict) -> dict:
@@ -41,13 +139,6 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _migrate(data: dict) -> dict:
-    if data.get("project_path") and not data.get("projects"):
-        data["projects"] = [data["project_path"]]
-        data["active_project"] = data["project_path"]
-    return data
-
-
 class ConfigStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -58,13 +149,17 @@ class ConfigStore:
                 data = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
             else:
                 data = {}
-            return _migrate(_merge(DEFAULTS, data))
+            return _migrate(data)
 
     def save(self, data: dict) -> dict:
-        merged = _merge(DEFAULTS, data)
         with self._lock:
+            merged = _migrate(_merge(DEFAULTS, data))
             CONFIG_FILE.write_text(
                 yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
                 encoding="utf-8",
             )
-        return _migrate(dict(merged))
+            return merged
+
+
+def slugify(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "project"

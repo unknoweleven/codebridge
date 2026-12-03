@@ -16,7 +16,7 @@ DB_PATH = base_dir() / "access.db"
 _db_lock = threading.Lock()
 
 
-def _record(ip: str, request_line: str, status_line: str, bytes_in: int,
+def _record(project: str, ip: str, request_line: str, status_line: str, bytes_in: int,
             bytes_out: int, duration_ms: int, blocked: bool) -> None:
     with _db_lock:
         conn = sqlite3.connect(DB_PATH)
@@ -25,43 +25,61 @@ def _record(ip: str, request_line: str, status_line: str, bytes_in: int,
                 "CREATE TABLE IF NOT EXISTS accesses ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, ip TEXT,"
                 "request_line TEXT, status_line TEXT, bytes_in INTEGER,"
-                "bytes_out INTEGER, duration_ms INTEGER, blocked INTEGER)"
+                "bytes_out INTEGER, duration_ms INTEGER, blocked INTEGER,"
+                "project TEXT DEFAULT '')"
             )
+            try:
+                conn.execute("ALTER TABLE accesses ADD COLUMN project TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
             conn.execute(
                 "INSERT INTO accesses (ts, ip, request_line, status_line, bytes_in,"
-                "bytes_out, duration_ms, blocked) VALUES (?,?,?,?,?,?,?,?)",
+                "bytes_out, duration_ms, blocked, project) VALUES (?,?,?,?,?,?,?,?,?)",
                 (time.time(), ip, request_line, status_line, bytes_in,
-                 bytes_out, duration_ms, int(blocked)),
+                 bytes_out, duration_ms, int(blocked), project),
             )
             conn.commit()
         finally:
             conn.close()
 
 
-def query_access(limit: int = 100) -> dict:
+def query_access(limit: int = 100, project: str | None = None) -> dict:
     if not DB_PATH.exists():
         return {"rows": [], "total": 0, "today": 0, "top_ips": []}
     with _db_lock:
         conn = sqlite3.connect(DB_PATH)
         try:
+            try:
+                conn.execute("ALTER TABLE accesses ADD COLUMN project TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            where, params = "", []
+            if project:
+                where = "WHERE project = ?"
+                params = [project]
             rows = conn.execute(
-                "SELECT ts, ip, request_line, status_line, bytes_in, bytes_out,"
-                "duration_ms, blocked FROM accesses ORDER BY id DESC LIMIT ?",
-                (limit,),
+                f"SELECT ts, ip, project, request_line, status_line, bytes_in, bytes_out,"
+                f"duration_ms, blocked FROM accesses {where} ORDER BY id DESC LIMIT ?",
+                (*params, limit),
             ).fetchall()
-            total = conn.execute("SELECT COUNT(*) FROM accesses").fetchone()[0]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM accesses {where}", params
+            ).fetchone()[0]
             today = conn.execute(
-                "SELECT COUNT(*) FROM accesses WHERE ts >= ?", (time.time() - 86400,)
+                f"SELECT COUNT(*) FROM accesses {where}{' AND' if where else ' WHERE'} ts >= ?",
+                (*params, time.time() - 86400),
             ).fetchone()[0]
             top = conn.execute(
-                "SELECT ip, COUNT(*) AS n FROM accesses GROUP BY ip ORDER BY n DESC LIMIT 10"
+                f"SELECT ip, COUNT(*) AS n FROM accesses {where} GROUP BY ip ORDER BY n DESC LIMIT 10",
+                params,
             ).fetchall()
         finally:
             conn.close()
     return {
         "rows": [
-            {"ts": r[0], "ip": r[1], "request_line": r[2], "status_line": r[3],
-             "bytes_in": r[4], "bytes_out": r[5], "duration_ms": r[6], "blocked": bool(r[7])}
+            {"ts": r[0], "ip": r[1], "project": r[2], "request_line": r[3],
+             "status_line": r[4], "bytes_in": r[5], "bytes_out": r[6],
+             "duration_ms": r[7], "blocked": bool(r[8])}
             for r in rows
         ],
         "total": total,
@@ -77,10 +95,12 @@ def clear_access_log() -> None:
 
 
 class Gateway:
-    def __init__(self, listen_port: int, target_port: int, blocked_ips: Optional[set] = None) -> None:
+    def __init__(self, listen_port: int, target_port: int, blocked_ips: Optional[set] = None,
+                 project: str = "") -> None:
         self.listen_port = listen_port
         self.target_port = target_port
-        self.blocked: set[str] = set(blocked_ips or [])
+        self.project = project
+        self.blocked: set[str] = blocked_ips if blocked_ips is not None else set()
         self.running = False
         self.error: str = ""
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -207,7 +227,7 @@ class Gateway:
             return
         ip = real_ip or fallback_ip
         if ip in self.blocked:
-            _record(ip, "", "", 0, 0, 0, True)
+            _record(self.project, ip, "", "", 0, 0, 0, True)
             client_writer.close()
             return
 
@@ -225,7 +245,7 @@ class Gateway:
                 await client_writer.drain()
             except (ConnectionError, OSError):
                 pass
-            _record(ip, "upstream-unavailable", "502", len(head), 0,
+            _record(self.project, ip, "upstream-unavailable", "502", len(head), 0,
                     int((time.time() - started) * 1000), False)
             client_writer.close()
             return
@@ -250,6 +270,7 @@ class Gateway:
         except Exception:
             pass
         _record(
+            self.project,
             ip,
             request_line_box[0] if request_line_box else "",
             status_line_box[0] if status_line_box else "",

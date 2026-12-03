@@ -28,7 +28,7 @@ def create_app(store: ConfigStore, manager: ProcessManager) -> FastAPI:
 
     @app.middleware("http")
     async def auth_guard(request, call_next):
-        password = store.load().get("ui_password")
+        password = store.load()["security"].get("ui_password")
         if password and request.headers.get("authorization") != _basic_header(password):
             return Response(
                 status_code=401,

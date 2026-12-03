@@ -30,11 +30,22 @@ def run_checks(cfg: dict) -> dict:
     else:
         uv = _tool_available("uv", ["uv", "uvx"])
         frpc = _tool_available("frpc", ["frpc"])
+
     ports = {
-        name: {
-            "port": cfg["ports"][name],
-            "free": port_free(cfg["ports"][name]),
-        }
-        for name in ("serena", "mcpo", "app")
+        "app": {"port": cfg["ports"]["app"], "free": port_free(cfg["ports"]["app"])},
     }
-    return {"uv": uv, "frpc": frpc, "ports": ports, "project": cfg.get("active_project", "")}
+    for proj in cfg["projects"]:
+        for key, value in proj["ports"].items():
+            if key.startswith("remote_"):
+                continue
+            ports[f"{proj['name']}.{key}"] = {"port": value, "free": port_free(value)}
+
+    return {
+        "uv": uv,
+        "frpc": frpc,
+        "ports": ports,
+        "projects": [
+            {"name": p["name"], "enabled": p.get("enabled", True), "path": p["path"]}
+            for p in cfg["projects"]
+        ],
+    }

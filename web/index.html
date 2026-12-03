@@ -4,302 +4,596 @@
 <meta charset="utf-8">
 <title>CodeBridge</title>
 <style>
-  :root { --bg:#11151c; --card:#1a2029; --line:#2a3340; --fg:#e6ebf2; --dim:#8b97a8; --ok:#4ade80; --bad:#f87171; --accent:#5b8def; }
+  :root { --bg:#11151c; --card:#1a2029; --line:#2a3340; --fg:#e6ebf2; --dim:#8b97a8;
+          --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --accent:#5b8def; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--fg); }
-  main { max-width:760px; margin:0 auto; padding:24px; }
-  h1 { font-size:20px; margin:0 0 4px; }
+  main { max-width:980px; margin:0 auto; padding:24px; }
+  h1 { font-size:20px; margin:0; display:inline-block; }
+  .topbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px; }
+  .topbar .spacer { flex:1; }
   .sub { color:var(--dim); font-size:13px; margin-bottom:20px; }
-  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
-  h2 { font-size:14px; margin:0 0 12px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  .msg { font-size:12px; color:var(--dim); font-weight:normal; }
+  h2 { font-size:13px; margin:0 0 12px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
   label { display:block; font-size:13px; margin:10px 0 4px; }
-  input[type=text], input[type=password], input[type=number] {
+  input[type=text], input[type=password], input[type=number], select {
     width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px;
     background:var(--bg); color:var(--fg); font-size:13px;
   }
   .row { display:flex; gap:12px; } .row > div { flex:1; }
   .check { display:flex; align-items:center; gap:8px; margin-top:10px; font-size:13px; }
+  .check input { width:auto; }
   button {
-    padding:8px 16px; border:none; border-radius:6px; font-size:13px; cursor:pointer;
-    background:var(--accent); color:#fff; margin-right:8px; margin-top:6px;
+    padding:7px 14px; border:none; border-radius:6px; font-size:13px; cursor:pointer;
+    background:var(--accent); color:#fff;
   }
+  button:hover { filter:brightness(1.1); }
   button.danger { background:#b54848; }
   button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); }
   button.small { padding:4px 10px; font-size:12px; }
-  .actions { display:flex; align-items:center; gap:0; flex-wrap:wrap; }
-  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#555; margin-right:6px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px,1fr)); gap:14px; }
+  .pcard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .pcard h3 { margin:0; font-size:15px; display:flex; align-items:center; flex-wrap:wrap; }
+  .pcard .path { color:var(--dim); font-size:12px; word-break:break-all; margin:4px 0 10px; }
+  .pcard .lights { margin-bottom:10px; }
+  .ep { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+  .ep input { flex:1; font-size:12px; padding:6px 8px;
+    border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
+  .ep label { margin:0; font-size:11px; color:var(--dim); width:36px; flex:none; }
+  .pcard .actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }
+  .empty { color:var(--dim); font-size:13px; padding:20px; text-align:center;
+           border:1px dashed var(--line); border-radius:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:normal; }
+  td.ip { font-family:Consolas,monospace; }
+  .modal-mask { display:none; position:fixed; inset:0; background:rgba(0,0,0,.6);
+                z-index:50; overflow:auto; padding:40px 16px; }
+  .modal-mask.open { display:block; }
+  .modal { background:var(--card); border:1px solid var(--line); border-radius:10px;
+           max-width:640px; margin:0 auto; padding:20px; }
+  .modal.wide { max-width:860px; }
+  .modal h3 { margin:0 0 14px; font-size:15px; }
+  .modal .foot { text-align:right; margin-top:16px; }
+  .hint { font-size:12px; color:var(--dim); }
+  .badge { font-size:11px; padding:2px 8px; border-radius:10px; margin-left:6px; }
+  .badge.ok { background:rgba(74,222,128,.15); color:var(--ok); }
+  .badge.warn { background:rgba(251,191,36,.15); color:var(--warn); }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#555; margin-right:5px; }
   .dot.on { background:var(--ok); } .dot.off { background:var(--bad); }
-  .svc { display:inline-block; margin-right:14px; font-size:13px; }
+  .svc { display:inline-block; margin-right:14px; font-size:12px; color:var(--dim); }
   pre {
     background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:12px;
-    font-size:12px; overflow:auto; max-height:220px; white-space:pre-wrap; color:#c9d4e3;
+    font-size:12px; overflow:auto; max-height:320px; white-space:pre-wrap; color:#c9d4e3;
   }
-  .msg { font-size:13px; color:var(--dim); margin-left:8px; }
-  #projects { font-size:13px; margin-top:8px; }
-  #projects .item { display:flex; align-items:center; gap:8px; padding:6px 8px; border:1px solid var(--line);
-    border-radius:6px; margin-bottom:6px; }
-  #projects .item.active { border-color:var(--accent); }
-  #projects .path { flex:1; word-break:break-all; color:var(--dim); }
-  #projects .item.active .path { color:var(--fg); }
-  .badge { font-size:11px; padding:2px 8px; border-radius:10px; background:var(--accent); color:#fff; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  details { background:var(--card); border:1px solid var(--line); border-radius:10px;
+            padding:14px 18px; margin-bottom:16px; }
+  details summary { cursor:pointer; font-size:13px; color:var(--dim); text-transform:uppercase;
+                    letter-spacing:.05em; user-select:none; }
+  details[open] summary { margin-bottom:12px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+           background:var(--accent); color:#fff; padding:8px 18px; border-radius:6px;
+           font-size:13px; display:none; z-index:99; }
 </style>
 </head>
 <body>
 <main>
-  <h1>CodeBridge <span class="msg" id="version"></span></h1>
-  <div class="sub">Serena 语义引擎 + mcpo REST 网关 + frp 隧道，一体化配置</div>
+  <div class="topbar">
+    <h1>CodeBridge <span class="msg" id="version"></span></h1>
+    <div class="spacer"></div>
+    <button class="ghost" onclick="openAccess()">访问记录</button>
+    <button class="ghost" onclick="openDiagnostics()">诊断</button>
+    <button class="ghost" onclick="startAll()">全部启动</button>
+    <button class="ghost" onclick="stopAll()">全部停止</button>
+    <button onclick="openAdd()">+ 添加工程</button>
+  </div>
+  <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp 隧道 — 每个工程独立 MCP / REST 双入口</div>
 
-  <section>
-    <h2>代码库</h2>
-    <div class="row">
-      <div style="flex:3"><input type="text" id="new_project" placeholder="D:\projects\my-repo"></div>
-      <div style="flex:0"><button onclick="addProject()">添加</button></div>
-    </div>
-    <div id="projects">尚未添加代码库</div>
-  </section>
+  <div id="cards" class="cards"></div>
+  <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
 
-  <section>
-    <h2>服务设置</h2>
+  <details id="tunnelBox">
+    <summary>隧道 / frp 设置</summary>
+    <div class="check"><input type="checkbox" id="frp_enabled"><span>启用公网隧道（机器级单 frpc 进程，所有工程共用）</span></div>
     <div class="row">
-      <div><label>Serena 端口</label><input type="number" id="serena"></div>
-      <div><label>mcpo 端口</label><input type="number" id="mcpo"></div>
-      <div><label>API Key（可留空）</label><input type="password" id="api_key"></div>
+      <div><label>frps 服务器地址</label><input type="text" id="frp_addr" placeholder="your.server.com"></div>
+      <div><label>frps 端口</label><input type="number" id="frp_port"></div>
     </div>
+    <label>token</label><input type="text" id="frp_token" placeholder="留空 = 无鉴权（不推荐）">
     <div class="row">
-      <div><label>界面访问密码（留空 = 无需登录）</label><input type="password" id="ui_password"></div>
+      <div><label>远端 MCP 起始端口</label><input type="number" id="frp_base_mcp"></div>
+      <div><label>远端 REST 起始端口</label><input type="number" id="frp_base_rest"></div>
     </div>
-    <div class="check"><input type="checkbox" id="auto_restart" checked> 子进程崩溃后自动重启</div>
-  </section>
+    <div class="check"><input type="checkbox" id="frp_proxy"><span>PROXY protocol v2（保留访问者真实 IP，推荐开启）</span></div>
+    <div style="margin-top:12px">
+      <button onclick="saveTunnel()">保存隧道设置</button>
+      <button class="ghost" onclick="previewFrpc()">预览 frpc.toml</button>
+      <span class="msg" id="frp_state"></span>
+    </div>
+    <pre id="frpc_preview" style="display:none"></pre>
+  </details>
 
-  <section>
-    <h2>公网隧道 (frp)</h2>
-    <div class="check"><input type="checkbox" id="frp_enabled"> 启用公网穿透</div>
+  <details>
+    <summary>安全设置</summary>
     <div class="row">
-      <div><label>frps 服务器地址</label><input type="text" id="server_addr"></div>
-      <div><label>frps 端口</label><input type="number" id="server_port"></div>
-      <div><label>Token</label><input type="password" id="token"></div>
+      <div><label>界面访问密码（留空 = 无需登录）</label>
+        <input type="password" id="ui_password" placeholder="设置后浏览器会弹出登录框"></div>
+      <div style="align-self:flex-end"><button onclick="savePassword()">保存密码</button></div>
     </div>
+    <label>黑名单 IP</label>
     <div class="row">
-      <div><label>远程端口（tcp 模式）</label><input type="number" id="remote_port"></div>
-      <div><label>STCP 密钥（推荐）</label><input type="password" id="secret_key"></div>
+      <div><input type="text" id="block_input" placeholder="1.2.3.4"></div>
+      <div style="flex:0;align-self:center"><button class="small danger" onclick="blockIp()">拉黑</button></div>
     </div>
-    <div class="check"><input type="checkbox" id="use_stcp"> 使用 STCP（访客需持密钥，不开公网端口）</div>
-  </section>
-
-  <section>
-    <h2>诊断与访问</h2>
-    <div class="actions">
-      <button class="ghost" onclick="diag()">诊断报告</button>
-      <button class="ghost" onclick="exportDiag()">导出诊断</button>
-      <button class="ghost" onclick="showAccess()">访问记录</button>
-      <button class="danger small" onclick="clearAccess()">清空记录</button>
-      <span class="msg" id="msg2"></span>
-    </div>
-    <pre id="diag">诊断报告会显示在这里</pre>
-    <pre id="access">访问记录会显示在这里</pre>
-    <div style="margin-top:10px; font-size:13px; color:var(--dim)">IP 管控</div>
-    <div class="row">
-      <div style="flex:2"><input type="text" id="block_ip" placeholder="1.2.3.4"></div>
-      <div style="flex:0"><button onclick="blockIp()">拉黑</button></div>
-    </div>
-    <div id="blocked" style="font-size:13px; margin-top:8px"></div>
-  </section>
-
-  <section>
-    <h2>运行控制</h2>
-    <div class="actions">
-      <button onclick="save()">保存配置</button>
-      <button onclick="ctrl('start')">启动</button>
-      <button class="danger" onclick="ctrl('stop')">停止</button>
-      <button class="ghost" onclick="runCheck()">环境自检</button>
-      <button class="ghost" onclick="tunnelStatus()">隧道状态</button>
-      <span class="msg" id="msg"></span>
-    </div>
-    <div style="margin:14px 0 6px" id="status"></div>
-    <pre id="report">自检 / 隧道状态会显示在这里</pre>
-    <pre id="logs">运行日志会显示在这里</pre>
-  </section>
+    <div id="blocked_list" style="margin-top:8px"></div>
+  </details>
 </main>
 
+<div class="modal-mask" id="m_add">
+  <div class="modal">
+    <h3>添加工程</h3>
+    <label>工程名称（用于端口命名与隧道名）</label>
+    <input type="text" id="np_name" placeholder="my-repo">
+    <label>本地代码目录</label>
+    <input type="text" id="np_path" placeholder="D:\projects\my-repo">
+    <label>API Key（保护该工程的 REST 访问，可留空）</label>
+    <input type="text" id="np_key">
+    <div class="check"><input type="checkbox" id="np_start" checked><span>添加后立即启动</span></div>
+    <div class="hint" style="margin-top:8px">端口将按顺序自动分配（Serena 9121+、mcpo 8200+、网关 9201+/8123+、隧道 19201+/18123+），可在添加后修改。</div>
+    <div class="foot">
+      <button class="ghost" onclick="closeModal('m_add')">取消</button>
+      <button onclick="submitAdd()">添加</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_ports">
+  <div class="modal">
+    <h3>端口设置 — <span id="pt_name"></span></h3>
+    <div class="row">
+      <div><label>Serena MCP 端口</label><input type="number" id="pt_serena"></div>
+      <div><label>mcpo 内部端口</label><input type="number" id="pt_mcpo"></div>
+    </div>
+    <div class="row">
+      <div><label>MCP 网关端口（agent 直连）</label><input type="number" id="pt_gwmcp"></div>
+      <div><label>REST 网关端口（HTTP 访问）</label><input type="number" id="pt_gwrest"></div>
+    </div>
+    <div class="row">
+      <div><label>隧道远端 MCP 端口</label><input type="number" id="pt_rmcp"></div>
+      <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
+    </div>
+    <div class="hint">保存后仅重启该工程，其他工程不受影响。</div>
+    <div class="foot">
+      <button class="ghost" onclick="closeModal('m_ports')">取消</button>
+      <button onclick="submitPorts()">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_logs">
+  <div class="modal wide">
+    <h3>日志 — <span id="lg_name"></span> <span class="msg" id="lg_comp"></span></h3>
+    <div id="lg_tabs"></div>
+    <pre id="lg_body">加载中…</pre>
+    <div class="foot"><button class="ghost" onclick="closeModal('m_logs')">关闭</button></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_access">
+  <div class="modal wide">
+    <h3>访问记录</h3>
+    <div class="row" style="align-items:flex-end">
+      <div><label>按工程筛选</label><select id="ac_project" onchange="loadAccess()"></select></div>
+      <div style="flex:0"><button class="small ghost" onclick="loadAccess()">刷新</button></div>
+      <div style="flex:0"><button class="small danger" onclick="clearAccess()">清空记录</button></div>
+    </div>
+    <div class="msg" id="ac_summary" style="margin:10px 0 6px"></div>
+    <div style="max-height:360px;overflow:auto">
+      <table>
+        <thead><tr><th>时间</th><th>工程</th><th>IP</th><th>请求</th><th>状态</th><th>耗时</th><th></th></tr></thead>
+        <tbody id="ac_body"></tbody>
+      </table>
+    </div>
+    <div class="foot"><button class="ghost" onclick="closeModal('m_access')">关闭</button></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_diag">
+  <div class="modal wide">
+    <h3>诊断报告</h3>
+    <pre id="diag_body">收集中…</pre>
+    <div class="foot">
+      <button class="ghost" onclick="exportDiag()">导出 JSON</button>
+      <button class="ghost" onclick="closeModal('m_diag')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
 <script>
-let cfg = {};
-const val = k => document.getElementById(k).value.trim();
-const id = k => document.getElementById(k);
+let CFG = null;
+let currentLogs = { project: "", comps: [], comp: "" };
+let currentPorts = { project: "", ports: {} };
 
-async function getConfig(){
-  const r = await (await fetch('/api/config')).json();
-  cfg = r.config; fill();
-  id('version').textContent = 'v' + ((await (await fetch('/api/version')).json()).version);
-  projects(); status();
+const $ = id => document.getElementById(id);
+
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.style.display = "block";
+  setTimeout(() => t.style.display = "none", 2200);
 }
-function fill(){
-  id('serena').value = cfg.ports.serena;
-  id('mcpo').value = cfg.ports.mcpo;
-  id('api_key').value = cfg.api_key || '';
-  id('ui_password').value = cfg.ui_password || '';
-  id('auto_restart').checked = !!cfg.auto_restart;
-  const f = cfg.frp;
-  id('frp_enabled').checked = f.enabled;
-  id('server_addr').value = f.server_addr || '';
-  id('server_port').value = f.server_port;
-  id('token').value = f.token || '';
-  id('remote_port').value = f.remote_port || '';
-  id('secret_key').value = f.secret_key || '';
-  id('use_stcp').checked = f.use_stcp;
+
+async function jget(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.json();
 }
-function collect(){
-  return {
-    projects: cfg.projects || [], active_project: cfg.active_project || '',
-    api_key: val('api_key'), ui_password: val('ui_password'),
-    auto_restart: id('auto_restart').checked,
-    ports: { serena:+val('serena'), mcpo:+val('mcpo'), app: cfg.ports.app },
-    frp: {
-      enabled: id('frp_enabled').checked,
-      server_addr: val('server_addr'), server_port: +val('server_port'),
-      token: val('token'), remote_port: +val('remote_port'),
-      use_stcp: id('use_stcp').checked, secret_key: val('secret_key'),
+async function jsend(method, url, body) {
+  const r = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `${r.status}`);
+  return r.json();
+}
+const jpost = (url, body) => jsend("POST", url, body);
+const jput = (url, body) => jsend("PUT", url, body);
+const jdel = (url, body) => jsend("DELETE", url, body);
+
+function closeModal(id) { $(id).classList.remove("open"); }
+function openModal(id) { $(id).classList.add("open"); }
+
+function fmtTime(ts) {
+  return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
+}
+
+async function boot() {
+  const v = await jget("/api/version");
+  $("version").textContent = "v" + v.version;
+  await loadConfig();
+  await refreshStatus();
+  setInterval(refreshStatus, 4000);
+}
+
+async function loadConfig() {
+  CFG = await jget("/api/config");
+  renderCards();
+  fillTunnelForm();
+  fillBlocked();
+  fillAccessFilter();
+}
+
+function fillTunnelForm() {
+  const f = CFG.config.frp;
+  $("frp_enabled").checked = !!f.enabled;
+  $("frp_addr").value = f.server_addr || "";
+  $("frp_port").value = f.server_port || 7000;
+  $("frp_token").value = f.token || "";
+  $("frp_base_mcp").value = f.remote_base_mcp || 19201;
+  $("frp_base_rest").value = f.remote_base_rest || 18123;
+  $("frp_proxy").checked = f.proxy_protocol !== false;
+}
+
+async function saveTunnel() {
+  const f = { ...CFG.config.frp };
+  f.enabled = $("frp_enabled").checked;
+  f.server_addr = $("frp_addr").value.trim();
+  f.server_port = parseInt($("frp_port").value) || 7000;
+  f.token = $("frp_token").value.trim();
+  f.remote_base_mcp = parseInt($("frp_base_mcp").value) || 19201;
+  f.remote_base_rest = parseInt($("frp_base_rest").value) || 18123;
+  f.proxy_protocol = $("frp_proxy").checked;
+  try {
+    const res = await jput("/api/config", { frp: f });
+    CFG.config = res.config;
+    renderCards();
+    toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : ""));
+  } catch (e) { toast("保存失败: " + e.message); }
+  refreshStatus();
+}
+
+async function previewFrpc() {
+  const res = await jget("/api/preview/frpc");
+  const el = $("frpc_preview");
+  el.textContent = res.toml;
+  el.style.display = "block";
+}
+
+async function savePassword() {
+  const pw = $("ui_password").value;
+  try {
+    await jput("/api/config", { security: { ...CFG.config.security, ui_password: pw } });
+    CFG.config.security.ui_password = pw;
+    toast(pw ? "密码已保存，刷新后需登录" : "密码已清除");
+  } catch (e) { toast("保存失败: " + e.message); }
+}
+
+function fillBlocked() {
+  const ips = CFG.config.security.blocked_ips || [];
+  const box = $("blocked_list");
+  box.innerHTML = ips.length
+    ? ips.map(ip =>
+        `<span class="svc"><span class="dot off"></span>${esc(ip)}
+         <button class="small ghost" onclick="unblockIp('${esc(ip)}')">解除</button></span>`).join("")
+    : `<span class="hint">暂无黑名单 IP</span>`;
+}
+
+async function blockIp() {
+  const ip = $("block_input").value.trim();
+  if (!ip) return;
+  try {
+    await jpost("/api/access/block", { name: ip });
+    $("block_input").value = "";
+    await loadConfig();
+    toast("已拉黑 " + ip);
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function unblockIp(ip) {
+  await jpost("/api/access/unblock", { name: ip });
+  await loadConfig();
+  toast("已解除 " + ip);
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function copyEp(btn) {
+  navigator.clipboard.writeText(btn.previousElementSibling.value)
+    .then(() => toast("已复制"))
+    .catch(() => {
+      btn.previousElementSibling.select();
+      document.execCommand("copy");
+      toast("已复制");
+    });
+}
+
+function renderCards() {
+  const box = $("cards");
+  const projects = CFG.projects || [];
+  $("empty").style.display = projects.length ? "none" : "block";
+  box.innerHTML = projects.map(p => {
+    const st = p.status || {};
+    const ready = st.ready || {};
+    const ep = p.endpoints || {};
+    const running = st.serena || st.mcpo;
+    const readyBadge = !running
+      ? ""
+      : (ready.serena && ready.mcpo
+          ? '<span class="badge ok">就绪</span>'
+          : '<span class="badge warn">启动中…</span>');
+    return `
+    <div class="pcard" data-name="${esc(p.name)}">
+      <h3>${esc(p.name)}${readyBadge}${p.enabled ? "" : '<span class="badge warn">已停用</span>'}</h3>
+      <div class="path">${esc(p.path)}</div>
+      <div class="lights">
+        <span class="svc"><span class="dot ${st.serena ? "on" : "off"}"></span>Serena</span>
+        <span class="svc"><span class="dot ${st.mcpo ? "on" : "off"}"></span>mcpo</span>
+        <span class="svc"><span class="dot ${st.gateway ? "on" : "off"}"></span>网关</span>
+      </div>
+      <div class="ep"><label>MCP</label><input type="text" readonly value="${esc(ep.mcp || "")}">
+        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
+      <div class="ep"><label>REST</label><input type="text" readonly value="${esc(ep.rest || "")}">
+        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
+      <div class="ep"><label>文档</label><input type="text" readonly value="${esc(ep.docs || "")}">
+        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
+      <div class="hint">${ep.via_tunnel ? "经 frp 公网隧道访问" : "仅本机访问（隧道未启用）"}</div>
+      <div class="actions">
+        ${running
+          ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
+          : `<button class="small" onclick="startProject('${esc(p.name)}')">启动</button>`}
+        <button class="small ghost" onclick="openLogs('${esc(p.name)}')">日志</button>
+        <button class="small ghost" onclick="openPorts('${esc(p.name)}')">端口</button>
+        <button class="small ghost danger" onclick="deleteProject('${esc(p.name)}')">删除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function refreshStatus() {
+  try {
+    const st = await jget("/api/status");
+    $("frp_state").textContent = st.frpc ? "frpc 运行中" : "";
+    if (!CFG) return;
+    for (const p of CFG.projects || []) {
+      const s = (st.projects || {})[p.name] || {};
+      p.status = {
+        ...p.status,
+        ...s,
+        ready: { ...(p.status && p.status.ready || {}), ...(s.ready || {}) },
+      };
     }
+    renderCards();
+  } catch (e) { /* transient */ }
+}
+
+async function startAll() {
+  try { await jpost("/api/start"); toast("全部工程启动中…"); }
+  catch (e) { toast(e.message); }
+  refreshStatus();
+}
+
+async function stopAll() {
+  await jpost("/api/stop");
+  toast("已全部停止");
+  refreshStatus();
+}
+
+function openAdd() {
+  $("np_name").value = "";
+  $("np_path").value = "";
+  $("np_key").value = "";
+  $("np_start").checked = true;
+  openModal("m_add");
+  $("np_name").focus();
+}
+
+async function submitAdd() {
+  const body = {
+    name: $("np_name").value.trim(),
+    path: $("np_path").value.trim(),
+    api_key: $("np_key").value.trim(),
+    start: $("np_start").checked,
   };
-}
-async function save(){
+  if (!body.name || !body.path) { toast("名称和路径必填"); return; }
   try {
-    const r = await fetch('/api/config', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(collect())});
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || r.status);
-    cfg = j.config; note('已保存');
-    return true;
-  } catch(e){ note('保存失败: ' + e.message); return false; }
+    await jpost("/api/projects", body);
+    closeModal("m_add");
+    await loadConfig();
+    refreshStatus();
+    toast("工程已添加" + (body.start ? "，启动中…" : ""));
+  } catch (e) { toast("添加失败: " + e.message); }
 }
 
-async function projects(){
-  const j = await (await fetch('/api/projects')).json();
-  cfg.projects = j.projects; cfg.active_project = j.active;
-  id('projects').innerHTML = j.projects.length ? j.projects.map(p =>
-    `<div class="item ${p===j.active?'active':''}">
-       ${p===j.active?'<span class="badge">当前</span>':''}
-       <span class="path">${p}</span>
-       <button class="ghost small" onclick="activate('${encodeURIComponent(p)}')">启用</button>
-       <button class="danger small" onclick="removeProject('${encodeURIComponent(p)}')">删除</button>
-     </div>`).join('') : '尚未添加代码库';
-}
-async function addProject(){
-  const p = val('new_project'); if (!p) return note('请填写路径');
-  await fetch('/api/projects', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:p})});
-  id('new_project').value = ''; projects(); note('已添加');
-}
-async function removeProject(p){
-  await fetch('/api/projects', {method:'DELETE', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:decodeURIComponent(p)})});
-  projects(); note('已删除');
-}
-async function activate(p){
-  await save();
-  const r = await fetch('/api/projects/activate', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:decodeURIComponent(p)})});
-  const j = await r.json();
-  if (!r.ok) return note('切换失败: ' + (j.detail || r.status));
-  projects(); note(j.restarted ? '已切换并重启服务' : '已切换，启动后生效');
-}
-
-async function ctrl(action){
-  if (action === 'start' && !(await save())) return;
+async function startProject(name) {
   try {
-    const r = await fetch('/api/' + action, {method:'POST'});
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || r.status);
-    renderStatus(j.status); note(action === 'start' ? '已启动' : '已停止');
-  } catch(e){ note('操作失败: ' + e.message); }
-}
-async function status(){
-  try { const j = await (await fetch('/api/status')).json(); renderStatus(j.status); } catch(e){}
-  setTimeout(status, 4000);
-}
-function renderStatus(s){
-  id('status').innerHTML = ['serena','mcpo','frpc'].map(n => {
-    if (!(n in s)) return '';
-    return `<span class="svc"><span class="dot ${s[n]?'on':'off'}"></span>${n}${s[n]?'':' (未运行)'}</span>`;
-  }).join('');
+    await jpost("/api/projects/start", { name });
+    toast(`${name} 启动中…`);
+  } catch (e) { toast(e.message); }
+  refreshStatus();
 }
 
-async function runCheck(){
-  id('report').textContent = '检查中...';
-  const j = await (await fetch('/api/check')).json();
-  id('report').textContent =
-    `uv 工具:   ${j.uv ? '✓ 可用' : '✗ 未找到 (需要 bundled/uv.exe 或 PATH 中有 uv)'}\n` +
-    `frpc:      ${j.frpc ? '✓ 可用' : '✗ 未找到 (需要 bundled/frpc.exe 或 PATH 中有 frpc)'}\n` +
-    Object.entries(j.ports).map(([n, p]) => `端口 ${n} (${p.port}): ${p.free ? '✓ 空闲' : '✗ 被占用'}`).join('\n') +
-    `\n当前项目:  ${j.project || '(未设置)'}`;
+async function stopProject(name) {
+  await jpost("/api/projects/stop", { name });
+  toast(`${name} 已停止`);
+  refreshStatus();
 }
-async function tunnelStatus(){
-  id('report').textContent = '查询中...';
-  const j = await (await fetch('/api/tunnel')).json();
-  id('report').textContent = `隧道连接: ${j.running ? '✓ 运行中' : j.ok ? '未运行' : '✗ 查询失败'}\n\n` + j.output;
+
+async function deleteProject(name) {
+  if (!confirm(`确定删除工程「${name}」？进程会停止，配置一并移除。`)) return;
+  await jdel("/api/projects", { name });
+  await loadConfig();
+  toast("已删除 " + name);
+  refreshStatus();
 }
-async function diag(){
-  id('diag').textContent = '收集诊断信息...';
-  const j = await (await fetch('/api/diagnostics')).json();
-  lastDiag = j;
-  id('diag').textContent =
-    `生成时间: ${j.generated_at}\n` +
-    `CodeBridge v${j.environment.codebridge} | Python ${j.environment.python}\n` +
-    `${j.environment.platform}\n` +
-    `uv:   ${j.tools.uv}\nfrpc: ${j.tools.frpc}\n` +
-    `进程: ${JSON.stringify(j.processes)}\n` +
-    Object.entries(j.health).map(([n, h]) =>
-      `${n}: ${h.ok ? '✓ ' + h.ms + 'ms' : '✗ ' + (h.error || '不可达')}`).join('\n') +
-    (j.config_warnings.length ? '\n\n⚠ 配置警告:\n' + j.config_warnings.map(w => '  - ' + w).join('\n') : '\n\n配置警告: 无') +
-    (j.recent_errors.length ? '\n\n最近错误:\n' + j.recent_errors.map(e => '  ' + e).join('\n') : '\n\n最近错误: 无');
+
+function openPorts(name) {
+  const p = (CFG.projects || []).find(x => x.name === name);
+  if (!p) return;
+  currentPorts = { project: name, ports: p.ports };
+  $("pt_name").textContent = name;
+  $("pt_serena").value = p.ports.serena;
+  $("pt_mcpo").value = p.ports.mcpo_internal;
+  $("pt_gwmcp").value = p.ports.gw_mcp;
+  $("pt_gwrest").value = p.ports.gw_rest;
+  $("pt_rmcp").value = p.ports.remote_mcp;
+  $("pt_rrest").value = p.ports.remote_rest;
+  openModal("m_ports");
 }
-let lastDiag = null;
-function exportDiag(){
-  if (!lastDiag) return note2('请先点击诊断报告');
-  const blob = new Blob([JSON.stringify(lastDiag, null, 2)], {type: 'application/json'});
-  const a = document.createElement('a');
+
+async function submitPorts() {
+  const { project } = currentPorts;
+  const ports = {
+    serena: parseInt($("pt_serena").value),
+    mcpo_internal: parseInt($("pt_mcpo").value),
+    gw_mcp: parseInt($("pt_gwmcp").value),
+    gw_rest: parseInt($("pt_gwrest").value),
+    remote_mcp: parseInt($("pt_rmcp").value),
+    remote_rest: parseInt($("pt_rrest").value),
+  };
+  try {
+    await jput("/api/projects", { name: project, ports });
+    closeModal("m_ports");
+    await loadConfig();
+    refreshStatus();
+    toast("端口已保存，工程重启中…");
+  } catch (e) { toast("保存失败: " + e.message); }
+}
+
+function openLogs(name) {
+  currentLogs = { project: name, comps: ["serena", "mcpo"], comp: "serena" };
+  $("lg_name").textContent = name;
+  $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
+    `<button class="small ghost" data-comp="${c}" onclick="switchLog('${c}')">${c}</button>`).join("");
+  switchLog("serena");
+  openModal("m_logs");
+}
+
+async function switchLog(comp) {
+  currentLogs.comp = comp;
+  $("lg_comp").textContent = comp;
+  document.querySelectorAll("#lg_tabs button").forEach(b =>
+    b.style.borderColor = b.dataset.comp === comp ? "var(--accent)" : "var(--line)");
+  try {
+    const res = await jget(`/api/logs?project=${encodeURIComponent(currentLogs.project)}&comp=${comp}`);
+    $("lg_body").textContent = res.lines.length ? res.lines.join("\n") : "（暂无日志）";
+    $("lg_body").scrollTop = $("lg_body").scrollHeight;
+  } catch (e) { $("lg_body").textContent = "加载失败: " + e.message; }
+}
+
+function fillAccessFilter() {
+  const sel = $("ac_project");
+  const current = sel.value;
+  sel.innerHTML = `<option value="">全部工程</option>` +
+    (CFG.projects || []).map(p =>
+      `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
+  if (current) sel.value = current;
+}
+
+async function openAccess() {
+  fillAccessFilter();
+  await loadAccess();
+  openModal("m_access");
+}
+
+async function loadAccess() {
+  const project = $("ac_project").value;
+  const res = await jget(`/api/access?limit=200${project ? "&project=" + encodeURIComponent(project) : ""}`);
+  $("ac_summary").textContent = `共 ${res.total} 条 · 近 24 小时 ${res.today} 条`;
+  $("ac_body").innerHTML = (res.rows || []).map(r => `
+    <tr>
+      <td>${fmtTime(r.ts)}</td>
+      <td>${esc(r.project || "-")}</td>
+      <td class="ip">${esc(r.ip)}</td>
+      <td>${esc((r.request_line || "").slice(0, 60))}</td>
+      <td>${esc(r.status_line || "")}${r.blocked ? ' <span class="badge warn">已拦截</span>' : ""}</td>
+      <td>${r.duration_ms}ms</td>
+      <td><button class="small ghost danger" onclick="blockIpFromLog('${esc(r.ip)}')">拉黑</button></td>
+    </tr>`).join("") || '<tr><td colspan="7" style="color:var(--dim)">暂无记录</td></tr>';
+}
+
+async function blockIpFromLog(ip) {
+  await jpost("/api/access/block", { name: ip });
+  await loadConfig();
+  await loadAccess();
+  toast("已拉黑 " + ip);
+}
+
+async function clearAccess() {
+  if (!confirm("确定清空所有访问记录？")) return;
+  await jpost("/api/access/clear");
+  await loadAccess();
+  toast("已清空");
+}
+
+async function openDiagnostics() {
+  openModal("m_diag");
+  $("diag_body").textContent = "收集中…";
+  try {
+    const res = await jget("/api/diagnostics");
+    window.__diag = res;
+    $("diag_body").textContent = JSON.stringify(res, null, 2);
+  } catch (e) { $("diag_body").textContent = "失败: " + e.message; }
+}
+
+function exportDiag() {
+  if (!window.__diag) return;
+  const blob = new Blob([JSON.stringify(window.__diag, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = 'codebridge-diagnostics.json'; a.click();
+  a.download = "codebridge-diagnostics.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
-async function showAccess(){
-  const j = await (await fetch('/api/access?limit=50')).json();
-  id('access').textContent =
-    `总访问 ${j.total} 次 | 24h 内 ${j.today} 次\n` +
-    (j.top_ips.length ? '来源 TOP: ' + j.top_ips.map(t => `${t.ip}(${t.count})`).join(', ') + '\n' : '') +
-    (j.blocked_ips.length ? '已拉黑: ' + j.blocked_ips.join(', ') + '\n' : '') +
-    '\n' + (j.rows.length ? j.rows.map(r =>
-      `${new Date(r.ts*1000).toLocaleString()}  ${r.blocked ? '[已拦截] ' : ''}${r.ip}  ${r.request_line || '(无请求行)'}  ${r.status_line || ''}  ↑${r.bytes_in}B ↓${r.bytes_out}B ${r.duration_ms}ms`
-    ).join('\n') : '(暂无记录)');
-  renderBlocked(j.blocked_ips);
-}
-async function clearAccess(){
-  await fetch('/api/access/clear', {method:'POST'});
-  showAccess(); note2('已清空');
-}
-function renderBlocked(list){
-  id('blocked').innerHTML = list.length
-    ? list.map(ip => `<span class="badge" style="background:#b54848; margin-right:6px">${ip}
-        <a href="javascript:void(0)" onclick="unblockIp('${ip}')" style="color:#fff">✕</a></span>`).join('')
-    : '<span style="color:var(--dim)">无拉黑 IP</span>';
-}
-async function blockIp(){
-  const ip = val('block_ip'); if (!ip) return note2('请填写 IP');
-  await fetch('/api/access/block', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path: ip})});
-  id('block_ip').value = ''; showAccess(); note2('已拉黑');
-}
-async function unblockIp(ip){
-  await fetch('/api/access/unblock', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path: ip})});
-  showAccess(); note2('已解除');
-}
-function note2(t){ id('msg2').textContent = t; setTimeout(()=> id('msg2').textContent = '', 4000); }
-async function pollLogs(){
-  try {
-    const lines = [];
-    for (const n of ['serena','mcpo','frpc']) {
-      const j = await (await fetch('/api/logs/' + n)).json();
-      if (j.lines.length) lines.push('── ' + n + ' ──', ...j.lines.slice(-15));
-    }
-    if (lines.length) id('logs').textContent = lines.join('\n');
-  } catch(e){}
-  setTimeout(pollLogs, 3000);
-}
-function note(t){ id('msg').textContent = t; setTimeout(()=> id('msg').textContent = '', 4000); }
-getConfig(); pollLogs();
+
+boot().catch(e => document.body.insertAdjacentHTML(
+  "afterbegin", `<div class="empty" style="margin:20px">初始化失败: ${esc(e.message)}</div>`));
 </script>
 </body>
 </html>

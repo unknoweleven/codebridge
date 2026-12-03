@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import generators, paths
+from .config_store import slugify
 from .gateway import Gateway
 
 LOG_LINES = 500
@@ -149,91 +150,194 @@ class ManagedProcess:
 
 
 class ProcessManager:
-    ORDER = ["serena", "mcpo", "frpc"]
-
     def __init__(self) -> None:
         self._procs: dict[str, ManagedProcess] = {}
-        self._lock = threading.Lock()
-        self._last_ready: dict[str, bool] = {}
-        self.gateway: Gateway | None = None
+        self._gateways: dict[str, Gateway] = {}
         self.blocked_ips: set[str] = set()
+        self._ready: dict[str, dict[str, bool]] = {}
+        self._frpc_toml: str = ""
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _slug(name: str) -> str:
+        return slugify(name)
+
+    def start_project(self, cfg: dict, project: dict) -> dict:
+        name = project["name"]
+        ports = project["ports"]
+        with self._lock:
+            self._stop_project_locked(name)
+            log_dir = paths.log_dir()
+            slug = self._slug(name)
+            auto = bool(cfg.get("auto_restart", True))
+            for comp, cmd in (
+                ("serena", generators.serena_command(project)),
+                ("mcpo", generators.mcpo_command(project)),
+            ):
+                self._procs[f"{name}:{comp}"] = ManagedProcess(
+                    f"{name}:{comp}",
+                    cmd,
+                    auto_restart=auto,
+                    log_file=log_dir / f"{slug}--{comp}.log",
+                )
+
+        self._procs[f"{name}:serena"].start()
+        ready_serena = wait_http_ready(
+            f"http://127.0.0.1:{ports['serena']}/mcp", timeout=30
+        )
+        self._procs[f"{name}:mcpo"].start()
+        ready_mcpo = wait_http_ready(
+            f"http://127.0.0.1:{ports['mcpo_internal']}/docs", timeout=60
+        )
+        self._ready[name] = {"serena": ready_serena, "mcpo": ready_mcpo}
+        self._procs[f"{name}:serena"].log(f"[codebridge] serena ready: {ready_serena}")
+        self._procs[f"{name}:mcpo"].log(f"[codebridge] mcpo ready: {ready_mcpo}")
+        self._start_project_gateways(project)
+        return self._ready[name]
+
+    def stop_project(self, name: str) -> None:
+        with self._lock:
+            self._stop_project_locked(name)
+        self._ready.pop(name, None)
+
+    def _stop_project_locked(self, name: str) -> None:
+        for comp in ("mcpo", "serena"):
+            proc = self._procs.pop(f"{name}:{comp}", None)
+            if proc:
+                proc.stop()
+        for kind in ("mcp", "rest"):
+            gw = self._gateways.pop(f"{name}:{kind}", None)
+            if gw:
+                gw.stop()
+
+    def _start_project_gateways(self, project: dict) -> None:
+        name = project["name"]
+        ports = project["ports"]
+        targets = (
+            ("mcp", ports["gw_mcp"], ports["serena"]),
+            ("rest", ports["gw_rest"], ports["mcpo_internal"]),
+        )
+        for kind, listen_port, target_port in targets:
+            key = f"{name}:{kind}"
+            old = self._gateways.get(key)
+            if old:
+                old.stop()
+            gw = Gateway(
+                listen_port=listen_port,
+                target_port=target_port,
+                blocked_ips=self.blocked_ips,
+                project=name,
+            )
+            gw.start()
+            self._gateways[key] = gw
+            if not gw.running:
+                proc = self._procs.get(f"{name}:serena")
+                if proc:
+                    proc.log(f"[codebridge] gateway {kind}: {gw.error or 'failed to start'}")
+
+    def _sync_frpc(self, cfg: dict) -> None:
+        with self._lock:
+            enabled = (
+                cfg["frp"].get("enabled")
+                and cfg["frp"].get("server_addr")
+                and any(p.get("enabled", True) for p in cfg["projects"])
+            )
+            if not enabled:
+                self._stop_frpc_locked()
+                return
+            toml = generators.write_frpc_toml(cfg)
+            proc = self._procs.get("frpc")
+            if self._frpc_toml == toml and proc and proc.is_running():
+                return
+            self._stop_frpc_locked()
+            proc = ManagedProcess(
+                "frpc",
+                generators.frpc_command(cfg),
+                auto_restart=False,
+                log_file=paths.log_dir() / "frpc.log",
+            )
+            proc.start()
+            self._procs["frpc"] = proc
+            self._frpc_toml = toml
+
+    def _stop_frpc_locked(self) -> None:
+        proc = self._procs.pop("frpc", None)
+        if proc:
+            proc.stop()
+        self._frpc_toml = ""
 
     def start_all(self, cfg: dict) -> None:
-        with self._lock:
-            for name in reversed(self.ORDER):
-                self._stop_locked(name)
-            log_dir = paths.log_dir()
-            commands = {
-                "serena": generators.serena_command(cfg),
-                "mcpo": generators.mcpo_command(cfg),
-            }
-            if cfg["frp"].get("enabled") and cfg["frp"].get("server_addr"):
-                generators.write_frpc_toml(cfg)
-                commands["frpc"] = generators.frpc_command(cfg)
-            auto = bool(cfg.get("auto_restart", True))
-            self._procs = {
-                name: ManagedProcess(
-                    name,
-                    cmd,
-                    auto_restart=auto and name != "frpc",
-                    log_file=log_dir / f"{name}.log",
-                )
-                for name, cmd in commands.items()
-            }
-
-        self._procs["serena"].start()
-        ready = wait_http_ready(
-            f"http://127.0.0.1:{cfg['ports']['serena']}/mcp", timeout=30
-        )
-        self._last_ready["serena"] = ready
-        self._procs["serena"].log(
-            f"[codebridge] serena ready: {ready}" + ("" if ready else " (starting mcpo anyway)")
-        )
-        self._procs["mcpo"].start()
-        mcpo_ready = wait_http_ready(
-            f"http://127.0.0.1:{cfg['ports'].get('mcpo_internal', 8124)}/docs", timeout=60
-        )
-        self._last_ready["mcpo"] = mcpo_ready
-        self._procs["mcpo"].log(f"[codebridge] mcpo ready: {mcpo_ready}")
-        if "frpc" in self._procs:
-            self._procs["frpc"].start()
-        self._start_gateway(cfg)
-
-    def _start_gateway(self, cfg: dict) -> None:
-        if self.gateway:
-            self.gateway.stop()
-        self.blocked_ips = set(cfg.get("blocked_ips", []))
-        self.gateway = Gateway(
-            listen_port=cfg["ports"]["mcpo"],
-            target_port=cfg["ports"].get("mcpo_internal", 8124),
-            blocked_ips=self.blocked_ips,
-        )
-        self.gateway.start()
-        if not self.gateway.running:
-            for proc in self._procs.values():
-                proc.log(f"[codebridge] gateway: {self.gateway.error or 'failed to start'}")
+        for key in list(self._procs):
+            if ":" in key:
+                self.stop_project(key.split(":", 1)[0])
+        self._sync_frpc(cfg)
+        for project in cfg["projects"]:
+            if project.get("enabled", True):
+                self.start_project(cfg, project)
 
     def stop_all(self) -> None:
         with self._lock:
-            for name in reversed(self.ORDER):
-                self._stop_locked(name)
-        if self.gateway:
-            self.gateway.stop()
-            self.gateway = None
+            for key in list(self._procs):
+                if ":" in key:
+                    self._stop_project_locked(key.split(":", 1)[0])
+                else:
+                    proc = self._procs.pop(key)
+                    proc.stop()
+            for gw in self._gateways.values():
+                gw.stop()
+            self._gateways.clear()
+            self._frpc_toml = ""
+        self._ready.clear()
 
-    def _stop_locked(self, name: str) -> None:
-        proc = self._procs.pop(name, None)
-        if proc:
-            proc.stop()
+    def reconcile(self, old_cfg: dict, new_cfg: dict) -> None:
+        old = {p["name"]: p for p in old_cfg["projects"]}
+        new = {p["name"]: p for p in new_cfg["projects"]}
 
-    def status(self) -> dict[str, bool]:
-        return {name: p.is_running() for name, p in self._procs.items()}
+        for name in old:
+            if name not in new:
+                self.stop_project(name)
 
-    def readiness(self) -> dict[str, bool]:
-        return dict(self._last_ready)
+        for name, proj in new.items():
+            was_running = f"{name}:serena" in self._procs
+            changed = name not in old or old[name] != proj
+            if name not in old:
+                if proj.get("enabled", True):
+                    self.start_project(new_cfg, proj)
+            elif changed:
+                self.stop_project(name)
+                if was_running and proj.get("enabled", True):
+                    self.start_project(new_cfg, proj)
 
-    def logs(self, name: str) -> list[str]:
-        proc = self._procs.get(name)
+        if generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg):
+            self._sync_frpc(new_cfg)
+        elif new_cfg["frp"].get("enabled") and not self._procs.get("frpc"):
+            self._sync_frpc(new_cfg)
+
+    def set_blocked(self, ips: list[str]) -> None:
+        self.blocked_ips.clear()
+        self.blocked_ips.update(ips)
+
+    def status(self) -> dict:
+        projects: dict[str, dict] = {}
+        for key, proc in self._procs.items():
+            if key == "frpc":
+                continue
+            name, comp = key.rsplit(":", 1)
+            entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
+            entry[comp] = proc.is_running()
+        for key, gw in self._gateways.items():
+            name = key.rsplit(":", 1)[0]
+            entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
+            entry["gateway"] = entry.get("gateway", False) or gw.running
+        for name, entry in projects.items():
+            entry["ready"] = self._ready.get(name, {})
+        return {
+            "projects": projects,
+            "frpc": self._procs["frpc"].is_running() if self._procs.get("frpc") else False,
+        }
+
+    def logs(self, name: str, comp: str) -> list[str]:
+        proc = self._procs.get(f"{name}:{comp}")
         return list(proc.logs) if proc else []
 
     def shutdown(self) -> None:
