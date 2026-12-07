@@ -14,21 +14,34 @@ def uv_prefix() -> list[str]:
     return [paths.bundled(exe), "tool", "run"]
 
 
-def _env_exe(env_dir: str, tool: str) -> Optional[str]:
-    """Path to a console script inside a pre-installed bundled venv, or None
-    when the venv is absent (dev checkout / fallback to uv)."""
-    exe = f"{tool}.exe" if sys.platform == "win32" else tool
-    sub = "Scripts" if sys.platform == "win32" else "bin"
-    p = Path(paths.bundled(env_dir)) / sub / exe
+def runtime_python() -> Optional[str]:
+    """Path to the bundled portable Python interpreter, or None when absent
+    (dev checkout / fallback to uv). The interpreter plus pip --target package
+    trees are fully relocatable; a venv is NOT (its pyvenv.cfg and exe
+    launchers embed the build machine's absolute paths, so serena.exe died
+    instantly with code=1 on other machines)."""
+    exe = "python.exe" if sys.platform == "win32" else "bin/python"
+    p = Path(paths.bundled("runtime")) / exe
     return str(p) if p.exists() else None
 
 
-def serena_env_exe() -> Optional[str]:
-    return _env_exe("serena_env", "serena")
+def _portable_prefix(tool: str) -> Optional[list[str]]:
+    py = runtime_python()
+    if (
+        py
+        and Path(paths.bundled("entry_runner.py")).exists()
+        and Path(paths.bundled(f"{tool}_pkg")).is_dir()
+    ):
+        return [py, paths.bundled("entry_runner.py"), tool]
+    return None
 
 
-def mcpo_env_exe() -> Optional[str]:
-    return _env_exe("mcpo_env", "mcpo")
+def serena_portable_prefix() -> Optional[list[str]]:
+    return _portable_prefix("serena")
+
+
+def mcpo_portable_prefix() -> Optional[list[str]]:
+    return _portable_prefix("mcpo")
 
 
 def serena_command(project: dict) -> list[str]:
@@ -46,10 +59,10 @@ def serena_command(project: dict) -> list[str]:
         "--project",
         project["path"],
     ]
-    exe = serena_env_exe()
-    if exe:
-        # pre-installed bundled venv: first launch needs NO network at all
-        return [exe, *args]
+    prefix = serena_portable_prefix()
+    if prefix:
+        # pre-installed portable runtime: first launch needs NO network at all
+        return [*prefix, *args]
     cmd = [
         *uv_prefix(),
         "--from",
@@ -97,9 +110,9 @@ def mcpo_command(project: dict) -> list[str]:
     if project.get("api_key"):
         args += ["--api-key", project["api_key"]]
     args += ["--", f"http://127.0.0.1:{ports['serena']}/mcp"]
-    exe = mcpo_env_exe()
-    if exe:
-        return [exe, *args]
+    prefix = mcpo_portable_prefix()
+    if prefix:
+        return [*prefix, *args]
     return [*uv_prefix(), "mcpo", *args]
 
 

@@ -1,5 +1,7 @@
 import sys
 
+import pytest
+
 from app import generators
 from app.config_store import auto_ports, slugify
 
@@ -193,32 +195,60 @@ class TestUvEnv:
         assert generators.uv_env({}) == {}
 
 
-class TestBundledEnv:
-    def test_serena_prefers_preinstalled_venv(self, monkeypatch, tmp_path):
-        exe = tmp_path / "serena.exe"
-        exe.write_text("", encoding="utf-8")
-        monkeypatch.setattr(generators, "serena_env_exe", lambda: str(exe))
+class TestPortableRuntime:
+    """bundled/runtime + <tool>_pkg + entry_runner.py is the relocatable
+    replacement for venvs (a venv's pyvenv.cfg embeds the build machine's
+    absolute paths, so serena.exe died instantly on other machines)."""
+
+    @pytest.fixture
+    def bundled(self, monkeypatch, tmp_path):
+        def fake_bundled(name: str) -> str:
+            return str(tmp_path / "bundled" / name)
+
+        monkeypatch.setattr(generators.paths, "bundled", fake_bundled)
+        return tmp_path / "bundled"
+
+    def make_layout(self, bundled, tools=("serena", "mcpo")):
+        (bundled / "runtime").mkdir(parents=True, exist_ok=True)
+        exe = "python.exe" if sys.platform == "win32" else "bin/python"
+        py = bundled / "runtime" / exe
+        py.parent.mkdir(exist_ok=True)
+        py.write_text("", encoding="utf-8")
+        (bundled / "entry_runner.py").write_text("# runner", encoding="utf-8")
+        for t in tools:
+            pkg = bundled / f"{t}_pkg"
+            pkg.mkdir(parents=True, exist_ok=True)
+            (pkg / t).mkdir()
+        return py
+
+    def test_serena_uses_portable_prefix(self, bundled):
+        py = self.make_layout(bundled, tools=("serena",))
         project = make_cfg(projects=1)["projects"][0]
         cmd = generators.serena_command(project)
-        assert cmd[0] == str(exe)
+        assert cmd[:3] == [str(py), generators.paths.bundled("entry_runner.py"), "serena"]
         assert "start-mcp-server" in cmd and "--port" in cmd
         assert "tool" not in cmd and "git+https" not in cmd  # no uv involved
 
-    def test_mcpo_prefers_preinstalled_venv(self, monkeypatch, tmp_path):
-        exe = tmp_path / "mcpo.exe"
-        exe.write_text("", encoding="utf-8")
-        monkeypatch.setattr(generators, "mcpo_env_exe", lambda: str(exe))
+    def test_mcpo_uses_portable_prefix(self, bundled):
+        py = self.make_layout(bundled, tools=("mcpo",))
         project = make_cfg(projects=1)["projects"][0]
         cmd = generators.mcpo_command(project)
-        assert cmd[0] == str(exe)
+        assert cmd[:3] == [str(py), generators.paths.bundled("entry_runner.py"), "mcpo"]
         assert "--server-type" in cmd and "streamable_http" in cmd
 
-    def test_falls_back_to_uv_without_venv(self, monkeypatch):
-        monkeypatch.setattr(generators, "serena_env_exe", lambda: None)
-        monkeypatch.setattr(generators, "mcpo_env_exe", lambda: None)
+    def test_falls_back_to_uv_without_runtime(self):
         project = make_cfg(projects=1)["projects"][0]
         assert "tool" in generators.serena_command(project)
         assert "tool" in generators.mcpo_command(project)
+
+    def test_partial_layout_falls_back(self, bundled):
+        # runner present but the runtime python is missing -> must not use uv-less path
+        (bundled / "entry_runner.py").parent.mkdir(parents=True, exist_ok=True)
+        (bundled / "entry_runner.py").write_text("# runner", encoding="utf-8")
+        (bundled / "serena_pkg").mkdir(parents=True)
+        (bundled / "serena_pkg" / "serena").mkdir()
+        project = make_cfg(projects=1)["projects"][0]
+        assert "tool" in generators.serena_command(project)
 
 
 class TestParseShareUrl:

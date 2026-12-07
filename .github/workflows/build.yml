@@ -47,8 +47,10 @@ jobs:
             "$env:TEMP\zipcheck\CodeBridge\bundled\uv.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\frpc.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\zrok2.exe",
-            "$env:TEMP\zipcheck\CodeBridge\bundled\serena_env\Scripts\serena.exe",
-            "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_env\Scripts\mcpo.exe"
+            "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\entry_runner.py",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\serena_pkg\serena",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_pkg\mcpo"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f)) { throw "zip is missing $f" }

@@ -34,25 +34,55 @@ if (-not (Test-Path bundled\zrok2.exe)) {
     Copy-Item "$env:TEMP\zrok2.exe" bundled\
 }
 
-# Pre-install serena + mcpo into self-contained venvs so the portable zip
-# needs ZERO package downloads on first launch (pypi.org is unreachable on
-# many mainland-China networks; uv tool run would retry forever).
-if (-not (Test-Path bundled\serena_env\Scripts\serena.exe)) {
-    Write-Host "Pre-installing serena into bundled\serena_env ..."
-    if (Test-Path bundled\serena_env) { Remove-Item -Recurse -Force bundled\serena_env }
-    python -m venv bundled\serena_env
-    & bundled\serena_env\Scripts\python.exe -m pip install -q --upgrade pip
-    & bundled\serena_env\Scripts\python.exe -m pip install -q "git+https://github.com/oraios/serena"
-    if (-not (Test-Path bundled\serena_env\Scripts\serena.exe)) { throw "serena pre-install failed" }
+# Pre-install serena + mcpo into a fully RELOCATABLE portable layout so the
+# zip needs ZERO package downloads on first launch (pypi.org is unreachable
+# on many mainland-China networks; uv tool run would retry forever).
+#
+# Layout (all relative paths, survives being unzipped anywhere):
+#   bundled\runtime\        portable CPython (uv python install, flattened)
+#   bundled\serena_pkg\     pip --target install of serena + deps
+#   bundled\mcpo_pkg\       pip --target install of mcpo + deps
+#   bundled\entry_runner.py generic console-script launcher
+#
+# NOTE: do NOT use venvs here. A venv's exe launchers read pyvenv.cfg, which
+# embeds the BUILD machine's absolute paths - on the user's machine serena.exe
+# exited instantly with code=1 and zero output.
+
+$RuntimePython = "bundled\runtime\python.exe"
+
+if (-not (Test-Path $RuntimePython)) {
+    Write-Host "Installing portable Python 3.12 into bundled\runtime ..."
+    if (Test-Path bundled\runtime) { Remove-Item -Recurse -Force bundled\runtime }
+    $env:UV_PYTHON_INSTALL_DIR = (Resolve-Path bundled).Path + "\runtime"
+    & bundled\uv.exe python install 3.12
+    if ($LASTEXITCODE -ne 0) { throw "uv python install failed" }
+    # uv nests the runtime in a versioned subdir (cpython-3.12.x-...); flatten it
+    $nested = Get-ChildItem bundled\runtime -Directory | Select-Object -First 1
+    if ($nested) {
+        Get-ChildItem $nested.FullName -Force | Move-Item -Destination bundled\runtime -Force
+        Remove-Item $nested.FullName -Recurse -Force
+    }
+    if (-not (Test-Path $RuntimePython)) { throw "portable runtime missing: $RuntimePython" }
 }
 
-if (-not (Test-Path bundled\mcpo_env\Scripts\mcpo.exe)) {
-    Write-Host "Pre-installing mcpo into bundled\mcpo_env ..."
-    if (Test-Path bundled\mcpo_env) { Remove-Item -Recurse -Force bundled\mcpo_env }
-    python -m venv bundled\mcpo_env
-    & bundled\mcpo_env\Scripts\python.exe -m pip install -q --upgrade pip
-    & bundled\mcpo_env\Scripts\python.exe -m pip install -q mcpo
-    if (-not (Test-Path bundled\mcpo_env\Scripts\mcpo.exe)) { throw "mcpo pre-install failed" }
+if (-not (Test-Path bundled\entry_runner.py)) {
+    Copy-Item packaging\entry_runner.py bundled\entry_runner.py -Force
+}
+
+if (-not (Test-Path bundled\serena_pkg\serena)) {
+    Write-Host "Pre-installing serena into bundled\serena_pkg ..."
+    if (Test-Path bundled\serena_pkg) { Remove-Item -Recurse -Force bundled\serena_pkg }
+    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\serena_pkg "git+https://github.com/oraios/serena"
+    if ($LASTEXITCODE -ne 0) { throw "serena pre-install failed" }
+    if (-not (Test-Path bundled\serena_pkg\serena)) { throw "serena pre-install failed (serena package dir missing)" }
+}
+
+if (-not (Test-Path bundled\mcpo_pkg\mcpo)) {
+    Write-Host "Pre-installing mcpo into bundled\mcpo_pkg ..."
+    if (Test-Path bundled\mcpo_pkg) { Remove-Item -Recurse -Force bundled\mcpo_pkg }
+    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\mcpo_pkg mcpo
+    if ($LASTEXITCODE -ne 0) { throw "mcpo pre-install failed" }
+    if (-not (Test-Path bundled\mcpo_pkg\mcpo)) { throw "mcpo pre-install failed (mcpo package dir missing)" }
 }
 
 .\.venv\Scripts\pyinstaller codebridge.spec --noconfirm
@@ -63,8 +93,12 @@ if (-not (Test-Path dist\CodeBridge\CodeBridge.exe)) {
 }
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
-Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe dist\CodeBridge\bundled\ -Force
-Copy-Item bundled\serena_env, bundled\mcpo_env dist\CodeBridge\bundled\ -Recurse -Force
+Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force
+# remove stale copies first: Copy-Item -Recurse -Force would nest dir-in-dir on a rerun
+foreach ($d in "runtime", "serena_pkg", "mcpo_pkg") {
+    if (Test-Path "dist\CodeBridge\bundled\$d") { Remove-Item -Recurse -Force "dist\CodeBridge\bundled\$d" }
+}
+Copy-Item bundled\runtime, bundled\serena_pkg, bundled\mcpo_pkg dist\CodeBridge\bundled\ -Recurse -Force
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"
