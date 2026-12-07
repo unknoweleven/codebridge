@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import generators
+from .briefing import build_briefing
 from .checks import run_checks
 from .config_store import auto_ports, validate
 from .config_store import ConfigStore
@@ -226,6 +227,18 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/status")
     def status() -> dict:
         return manager.status()
+
+    @router.get("/projects/{name}/briefing")
+    def project_briefing(name: str) -> dict:
+        cfg = store.load()
+        project = next((p for p in cfg["projects"] if p["name"] == name), None)
+        if project is None:
+            raise HTTPException(404, "unknown project")
+        endpoints = generators.project_endpoints(
+            cfg, project, zrok_urls=manager.zrok_public_urls())
+        enriched = dict(project,
+                        status=manager.status()["projects"].get(name, {}))
+        return {"project": name, "briefing": build_briefing(cfg, enriched, endpoints)}
 
     @router.get("/logs")
     def logs(project: str, comp: str) -> dict:

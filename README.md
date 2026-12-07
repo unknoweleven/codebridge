@@ -83,6 +83,10 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
   (ignored_paths,大仓库/monorepo 必配)。后三项写入工程目录 `.serena/project.yml`(已有内容保留),首次保存会
   自动重启该工程一次使其生效;只读/排除工具仅对单工程模式 context(claude-code、ide、vscode 等)生效——
   `agent`/`chatgpt`/`codex` 允许切换工程,Serena 设计上忽略项目级工具裁剪
+- **Agent 接入须知(一键复制)**:工程卡片 →「Agent 须知」——按工程自动生成完整的 agent 交付文档
+  (Markdown):全部入口 URL(本机/网关/公网隧道)+ 鉴权说明、本工程的 context 与工具数预期、只读/排除工具/
+  忽略路径等能力边界、Serena shell 环境事实(uv 自组依赖、禁长驻进程、非交互)、推荐开发闭环;整段复制发给
+  agent(或存进其系统提示词)即可开工,配置变更后自动更新
 - **安全**:界面 HTTP Basic Auth(可选)、每工程独立 api_key(MCP/REST 双入口校验)、IP 拉黑
 - **托盘常驻**:关闭窗口不退出,托盘 Show/Quit 管理
 
@@ -100,7 +104,7 @@ python -m app.main --headless # 无界面,浏览器访问 http://127.0.0.1:8300
 ## 测试
 
 ```bash
-python -m pytest tests -q                       # 94 项单测(配置/生成器/隧道 provider/share URL 解析/网关鉴权与 XFF/API/Serena 高级配置)
+python -m pytest tests -q                       # 101 项单测(配置/生成器/隧道 provider/share URL 解析/网关鉴权与 XFF/API/Serena 高级配置/Agent 须知)
 python tests/e2e_multi_project.py               # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
 FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E2E(全程回环,含 PROXY v2 真实 IP)
 ZROK_TOKEN=<zrok账户token> python tests/e2e_zrok.py # 真实 zrok SaaS 公网 E2E(公网 URL MCP 握手 + Bearer + XFF;需 zrok2 在 PATH 或 ZROK_DIR)

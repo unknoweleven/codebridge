@@ -1,0 +1,101 @@
+"""Tests for the per-project agent onboarding briefing generator."""
+from app.briefing import build_briefing
+
+
+def _project(**over):
+    p = {
+        "name": "demo",
+        "path": "/tmp/demo",
+        "api_key": "secret-key-123456",
+        "serena_context": "claude-code",
+        "serena_read_only": False,
+        "serena_excluded_tools": [],
+        "serena_ignored_paths": [],
+        "serena_mode": "",
+        "serena_tool_timeout": None,
+        "ports": {"serena": 9121, "mcpo_internal": 8200, "gw_mcp": 9201,
+                  "gw_rest": 8123, "remote_mcp": 19201, "remote_rest": 18123},
+        "status": {"serena": True},
+    }
+    p.update(over)
+    return p
+
+
+def _cfg():
+    return {"frp": {"enabled": False, "server_addr": ""},
+            "zrok": {"enabled": False}}
+
+
+ENDPOINTS = {"mcp": "http://127.0.0.1:9201/mcp",
+             "rest": "http://127.0.0.1:8123",
+             "docs": "http://127.0.0.1:8123/docs",
+             "via_tunnel": False}
+
+
+class TestBriefing:
+    def test_contains_entries_and_auth(self):
+        md = build_briefing(_cfg(), _project(), ENDPOINTS)
+        assert "http://127.0.0.1:9121/mcp" in md      # direct MCP
+        assert "http://127.0.0.1:9201/mcp" in md      # gateway MCP
+        assert "http://127.0.0.1:8123/docs" in md     # REST docs
+        assert "Authorization: Bearer" in md
+        assert "X-API-Key" in md
+
+    def test_tunnel_entries_added(self):
+        ep = {"mcp": "https://abc.shares.zrok.io/mcp",
+              "rest": "https://abc.shares.zrok.io",
+              "docs": "https://abc.shares.zrok.io/docs",
+              "via_tunnel": True}
+        md = build_briefing(_cfg(), _project(), ep)
+        assert "https://abc.shares.zrok.io/mcp" in md
+        assert "公网" in md
+
+    def test_context_expectations(self):
+        md = build_briefing(_cfg(), _project(), ENDPOINTS)
+        assert "claude-code" in md and "21" in md
+        md2 = build_briefing(_cfg(), _project(serena_context="agent"), ENDPOINTS)
+        assert "28" in md2
+
+    def test_limitations_listed(self):
+        p = _project(serena_read_only=True,
+                     serena_excluded_tools=["find_symbol"],
+                     serena_ignored_paths=["dist", "node_modules"],
+                     serena_mode="one-shot", serena_tool_timeout=600)
+        md = build_briefing(_cfg(), p, ENDPOINTS)
+        assert "只读" in md and "find_symbol" in md
+        assert "dist" in md and "one-shot" in md and "600" in md
+
+    def test_sandbox_facts_and_workflow(self):
+        md = build_briefing(_cfg(), _project(), ENDPOINTS)
+        assert "uv run --with" in md
+        assert "长驻进程" in md
+        assert "replace_symbol_body" in md
+        assert "get_diagnostics_for_file" in md
+        assert "运行中" in md
+
+    def test_agent_context_readonly_warns(self):
+        p = _project(serena_context="agent", serena_read_only=True)
+        md = build_briefing(_cfg(), p, ENDPOINTS)
+        assert "设计上不应用" in md
+
+    def test_api_endpoint(self, tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        from tests.test_api import FakeManager
+        import app.config_store as cs
+        from app.config_store import ConfigStore, auto_ports
+        from app.main import create_app
+
+        monkeypatch.setattr(cs, "CONFIG_FILE", tmp_path / "config.yaml")
+        store = ConfigStore()
+        store.save({"security": {"ui_username": "", "ui_password": ""},
+                    "projects": [{"name": "demo", "path": "/tmp/demo",
+                                  "api_key": "k", "enabled": True,
+                                  "ports": auto_ports(0)}]})
+        client = TestClient(create_app(store, FakeManager()))
+        r = client.get("/api/projects/demo/briefing")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["project"] == "demo"
+        assert "# CodeBridge Agent 接入须知" in body["briefing"]
+        assert client.get("/api/projects/nope/briefing").status_code == 404

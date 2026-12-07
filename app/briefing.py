@@ -1,0 +1,127 @@
+"""Generate a per-project "agent onboarding briefing" (Markdown).
+
+One click in the UI copies everything an AI agent needs to know before
+developing through CodeBridge: entry URLs + auth, what its toolset looks
+like, the sandbox facts of Serena's shell, and the recommended workflow.
+"""
+from __future__ import annotations
+
+
+# expected exposed-tool counts, measured on real Serena (v2.1.x)
+CONTEXT_TOOL_COUNTS = {"claude-code": 21, "agent": 28}
+
+_SINGLE_PROJECT_CONTEXTS = (
+    "claude-code", "ide", "vscode", "antigravity", "codebuddy", "copilot-cli",
+    "grok", "jb-ai-assistant", "jb-copilot-plugin", "junie", "zcode",
+)
+
+
+def _entries(cfg: dict, project: dict, endpoints: dict) -> list[tuple[str, str, str]]:
+    """(purpose, url, auth) rows for the briefing table."""
+    ports = project["ports"]
+    rows = [
+        ("MCP 直连(本机/局域网, 无鉴权)",
+         f"http://127.0.0.1:{ports['serena']}/mcp", "无"),
+        ("MCP 网关(本机, 带鉴权+访问记录)",
+         f"http://127.0.0.1:{ports['gw_mcp']}/mcp", "Bearer"),
+        ("REST 网关(本机, API 文档在 /docs)",
+         f"http://127.0.0.1:{ports['gw_rest']} (文档: http://127.0.0.1:{ports['gw_rest']}/docs)",
+         "Bearer"),
+    ]
+    if endpoints.get("via_tunnel") and endpoints.get("mcp"):
+        rows.append(("MCP 公网入口(隧道)", endpoints["mcp"], "Bearer"))
+    if endpoints.get("via_tunnel") and endpoints.get("docs"):
+        rows.append(("REST 公网入口(隧道, /docs 看 API)", endpoints["rest"], "Bearer"))
+    return rows
+
+
+def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
+    name = project.get("name", "")
+    ctx = project.get("serena_context") or "claude-code"
+    api_key = project.get("api_key", "")
+    read_only = bool(project.get("serena_read_only"))
+    excluded = project.get("serena_excluded_tools") or []
+    ignored = project.get("serena_ignored_paths") or []
+    mode = (project.get("serena_mode") or "").strip()
+    timeout = project.get("serena_tool_timeout")
+    status = project.get("status") or {}
+    running = bool(status.get("serena") or status.get("ready", {}).get("serena"))
+
+    lines: list[str] = []
+    add = lines.append
+    add(f"# CodeBridge Agent 接入须知 — 工程「{name}」")
+    add("")
+    add("> 本文档由 CodeBridge 自动生成;按顺序读完即可开工。")
+
+    add("")
+    add("## 1. 连接入口")
+    add("")
+    add("| 用途 | URL | 鉴权 |")
+    add("|---|---|---|")
+    for purpose, url, auth in _entries(cfg, project, endpoints):
+        add(f"| {purpose} | `{url}` | {auth} |")
+    add("")
+    add("协议说明:MCP 入口为 **Streamable HTTP**,路径 `/mcp`,标准 initialize 握手;")
+    add("REST 入口由 mcpo 自动生成,浏览器打开 `/docs` 可看全部 API。")
+    add("推荐:能连 MCP 的 agent 用 MCP 入口;只能 HTTP 的 agent 用 REST 入口。")
+    if api_key:
+        shown = api_key if len(api_key) <= 8 else api_key[:4] + "…" + api_key[-4:]
+        add("")
+        add(f"**鉴权**:网关入口请求头二选一 —— "
+            f"`Authorization: Bearer <api_key>` 或 `X-API-Key: <api_key>`"
+            f"(api_key 向 CodeBridge 主人索取;界面上显示为 `{shown}` 全文可复制)。")
+
+    add("")
+    add("## 2. 本工程的 Serena 配置(你的能力边界)")
+    add("")
+    expect = CONTEXT_TOOL_COUNTS.get(ctx)
+    ctx_note = f"约 {expect} 个工具" if expect else "工具数以 tools/list 实测为准"
+    add(f"- **context**: `{ctx}`({ctx_note};先 `tools/list` 探明自己有什么,不要猜)")
+    if read_only:
+        add("- **只读模式已开启**:没有任何编辑/写入/命令类工具,你只能检索与分析,改代码请走别的通道")
+    if excluded:
+        add(f"- **被排除的工具**: {', '.join(excluded)}(不在 tools/list 里,别尝试调用)")
+    if ignored:
+        add(f"- **忽略路径**: {', '.join(ignored)}(这些目录语义索引覆盖不到,搜不到≠不存在)")
+    if mode:
+        add(f"- **运行模式**: {mode}")
+    if timeout:
+        add(f"- **工具执行超时**: {timeout} 秒/次")
+    if not _single(ctx) and (read_only or excluded):
+        add(f"- 注意:`{ctx}` context 允许切换工程,Serena 设计上不应用项目级工具裁剪;"
+            f"如需强制只读,请让主人把 context 换成 claude-code 等")
+
+    add("")
+    add("## 3. Shell 环境事实(不知道会白折腾)")
+    add("")
+    add("1. `execute_shell_command` 运行在 **Serena 的 uvx venv**:只有 Python 标准库,"
+        "没有 pytest/requests 等第三方包;`python3 -m pytest` 会直接失败")
+    add("2. **装依赖的唯一可靠姿势**:`uv run --with pytest python -m pytest tests -q`;"
+        "`--with` 可叠加(`uv run --with fastapi --with httpx ...`),数秒内自动就位")
+    add("3. shell 工具**没有 timeout/env 参数**:长测试实测可跑 200 秒以上;"
+        "但**严禁起长驻进程**(dev server / watcher)——会话结束后进程会被收走且你收不到输出")
+    add("4. **非交互**:不能跑任何需要 stdin 交互的命令(如 `git rebase -i`、需要确认的安装器)")
+
+    add("")
+    add("## 4. 开发闭环(推荐工具链)")
+    add("")
+    add("```")
+    add("tools/list 探明工具 → list_dir / get_symbols_overview 建立代码地图")
+    add("→ find_symbol 精确定位 → replace_symbol_body / insert_* 语义编辑(勿全文重写)")
+    add("→ find_referencing_symbols 查影响面 → get_diagnostics_for_file 验证")
+    add("→ uv run --with ... 跑测试 → write_memory 沉淀经验(下次接手不用重摸)")
+    add("```")
+    add("")
+    add("核心原则:**优先语义工具而非文本搜索/整文件替换**;每次编辑后必看诊断;"
+        "有 write_memory 就把构建/测试命令记下来。")
+
+    add("")
+    add(f"## 5. 状态")
+    add("")
+    add(f"- Serena: {'运行中 ✅' if running else '未运行(请让主人在 CodeBridge 界面启动工程)'}")
+    add(f"- 生成时间: 由 CodeBridge 按当前配置即时生成,配置变更后请重新获取")
+    return "\n".join(lines) + "\n"
+
+
+def _single(ctx: str) -> bool:
+    return ctx in _SINGLE_PROJECT_CONTEXTS
