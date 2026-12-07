@@ -504,12 +504,16 @@ async function refreshStatus() {
     renderZrokUrls(st.zrok && st.zrok.urls || {});
     if (!CFG) return;
     for (const p of CFG.projects || []) {
-      const s = (st.projects || {})[p.name] || {};
-      p.status = {
-        ...p.status,
-        ...s,
-        ready: { ...(p.status && p.status.ready || {}), ...(s.ready || {}) },
-      };
+      const s = (st.projects || {})[p.name];
+      // 后端只列出有进程的工程;没有条目 = 已全部停止,必须显式重置,
+      // 否则旧的 serena:true 会被 spread 合并永远保留(停止后按钮不变)
+      p.status = s
+        ? {
+            ...p.status,
+            ...s,
+            ready: { ...(p.status && p.status.ready || {}), ...(s.ready || {}) },
+          }
+        : { serena: false, mcpo: false, gateway: false, ready: {} };
     }
     renderCards();
   } catch (e) { /* transient */ }
@@ -533,8 +537,8 @@ async function startAll() {
 }
 
 async function stopAll() {
-  await jpost("/api/stop");
-  toast("已全部停止");
+  try { await jpost("/api/stop"); toast("已全部停止"); }
+  catch (e) { toast("停止失败: " + e.message); }
   refreshStatus();
 }
 
@@ -593,8 +597,8 @@ async function startProject(name) {
 }
 
 async function stopProject(name) {
-  await jpost("/api/projects/stop", { name });
-  toast(`${name} 已停止`);
+  try { await jpost("/api/projects/stop", { name }); toast(`${name} 已停止`); }
+  catch (e) { toast(`停止失败: ${e.message}`); }
   refreshStatus();
 }
 

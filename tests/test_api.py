@@ -155,6 +155,10 @@ class TestProjectCrud:
         client.post("/api/projects/stop", json={"name": "a"})
         assert client.manager.running == set()
 
+    def test_stop_missing_404(self, client):
+        assert client.post("/api/projects/stop",
+                           json={"name": "nope"}).status_code == 404
+
     def test_stop_one_project_other_survives(self, client):
         client.post("/api/projects", json=sample_body("a", start=True))
         client.post("/api/projects", json=sample_body("b", start=True))

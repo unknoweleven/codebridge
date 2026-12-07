@@ -208,6 +208,9 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.post("/projects/stop")
     def stop_project(model: NameModel) -> dict:
+        cfg = store.load()
+        if not any(p["name"] == model.name for p in cfg["projects"]):
+            raise HTTPException(404, f"project not found: {model.name}")
         manager.stop_project(model.name)
         return {"status": manager.status()}
 
