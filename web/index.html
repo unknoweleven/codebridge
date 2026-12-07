@@ -460,8 +460,12 @@ function renderCards() {
         readyBadge = '<span class="badge warn">启动出错（看日志）</span>';
       else if (ready.serena && ready.mcpo)
         readyBadge = '<span class="badge ok">就绪</span>';
-      else if (ready.serena !== undefined || ready.mcpo !== undefined)
-        readyBadge = '<span class="badge warn">运行中·就绪检查未过（看日志）</span>';
+      else if (ready.serena !== undefined || ready.mcpo !== undefined) {
+        const bad = [];
+        if (ready.serena === false) bad.push("Serena");
+        if (ready.mcpo === false) bad.push("mcpo");
+        readyBadge = `<span class="badge warn">运行中·${bad.join("/") || "服务"}未就绪（点日志看 ${bad.join("/") || "对应"} 标签页）</span>`;
+      }
       else
         readyBadge = '<span class="badge warn">启动中…</span>';
     }
