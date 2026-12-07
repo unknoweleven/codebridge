@@ -197,6 +197,25 @@ class ProcessManager:
 
     def start_project(self, cfg: dict, project: dict) -> dict:
         name = project["name"]
+        try:
+            return self._start_project_inner(cfg, project)
+        except Exception as exc:
+            # the start runs in a daemon thread; without this catch the
+            # thread dies silently and the UI badge stays "启动中" forever
+            # while the lights show green (procs alive, readiness unknown)
+            import traceback
+            proc = self._procs.get(f"{name}:serena")
+            if proc:
+                proc.log(f"[codebridge] start failed: {exc}")
+                proc.log(traceback.format_exc())
+            _append_log(f"{self._slug(name)}--serena.log",
+                        f"[codebridge] start failed: {exc}\n{traceback.format_exc()}")
+            self._ready[name] = {"serena": False, "mcpo": False,
+                                 "error": str(exc)}
+            return self._ready[name]
+
+    def _start_project_inner(self, cfg: dict, project: dict) -> dict:
+        name = project["name"]
         ports = project["ports"]
         with self._lock:
             self._stop_project_locked(name)
@@ -550,6 +569,13 @@ class ProcessManager:
             entry["gateway"] = entry.get("gateway", False) or gw.running
         for name, entry in projects.items():
             entry["ready"] = self._ready.get(name, {})
+        # failed starts leave no procs behind; without this the error would
+        # be invisible (and the v0.6.13 "no entry = stopped" reset would
+        # wipe it) — surface it as an all-off entry with ready.error
+        for name, ready in self._ready.items():
+            if name not in projects:
+                projects[name] = {"serena": False, "mcpo": False,
+                                  "gateway": False, "ready": ready}
         zrok_running = [
             k for k in self._zrok_keys
             if self._procs.get(k) and self._procs[k].is_running()

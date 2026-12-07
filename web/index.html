@@ -243,7 +243,8 @@
     <h3>日志 — <span id="lg_name"></span> <span class="msg" id="lg_comp"></span></h3>
     <div id="lg_tabs"></div>
     <pre id="lg_body">加载中…</pre>
-    <div class="foot"><button class="ghost" onclick="closeModal('m_logs')">关闭</button></div>
+    <div class="foot"><button class="ghost" onclick="copyLogs()">复制日志</button>
+      <button class="ghost" onclick="closeModal('m_logs')">关闭</button></div>
   </div>
 </div>
 
@@ -453,11 +454,17 @@ function renderCards() {
     const ready = st.ready || {};
     const ep = p.endpoints || {};
     const running = st.serena || st.mcpo;
-    const readyBadge = !running
-      ? ""
-      : (ready.serena && ready.mcpo
-          ? '<span class="badge ok">就绪</span>'
-          : '<span class="badge warn">启动中…</span>');
+    let readyBadge = "";
+    if (running) {
+      if (ready.error)
+        readyBadge = '<span class="badge warn">启动出错（看日志）</span>';
+      else if (ready.serena && ready.mcpo)
+        readyBadge = '<span class="badge ok">就绪</span>';
+      else if (ready.serena !== undefined || ready.mcpo !== undefined)
+        readyBadge = '<span class="badge warn">运行中·就绪检查未过（看日志）</span>';
+      else
+        readyBadge = '<span class="badge warn">启动中…</span>';
+    }
     return `
     <div class="pcard" data-name="${esc(p.name)}">
       <h3>${esc(p.name)}${readyBadge}${p.enabled ? "" : '<span class="badge warn">已停用</span>'}</h3>
@@ -522,7 +529,10 @@ async function refreshStatus() {
         ? {
             ...p.status,
             ...s,
-            ready: { ...(p.status && p.status.ready || {}), ...(s.ready || {}) },
+            // backend ready state is authoritative per start — replace it
+            // wholesale so a cleared error doesn't linger forever
+            ready: (s.ready && Object.keys(s.ready).length)
+              ? s.ready : (p.status && p.status.ready || {}),
           }
         : { serena: false, mcpo: false, gateway: false, ready: {} };
     }
@@ -707,6 +717,21 @@ function copyBriefing() {
       ta.value = briefText; document.body.appendChild(ta); ta.select();
       document.execCommand("copy"); ta.remove(); toast("已复制全文");
     });
+}
+
+function copyLogs() {
+  const text = $("lg_body").textContent || "";
+  const done = () => toast("已复制日志");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text; document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); done(); }
+  catch (e) { toast("复制失败，请手动选择文本复制"); }
+  ta.remove();
 }
 
 function openLogs(name) {
