@@ -67,7 +67,7 @@ if (-not (Test-Path $RuntimePython)) {
         # drop only the now-empty nesting skeleton (the versioned dir such as
         # cpython-3.12.x-... which held bin/ or install\) - NOT other top-level dirs
         $rel = [IO.Path]::GetRelativePath($root, $py.DirectoryName)
-        $top = $rel.Split([IO.Path]::DirectorySeparatorChar, '/') | Select-Object -First 1
+        $top = ($rel -split '[\\/]')[0]
         if ($top -and $top -ne ".") { Remove-Item (Join-Path $root $top) -Recurse -Force }
     }
     # uv leaves a cpython-* alias symlink/file at the install-dir root; it must
