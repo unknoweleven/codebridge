@@ -13,6 +13,12 @@
   .topbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:6px; }
   .topbar .spacer { flex:1; }
   .sub { color:var(--dim); font-size:13px; margin-bottom:20px; }
+  #envstrip { display:flex; flex-wrap:wrap; gap:6px; margin:-10px 0 18px; }
+  #envstrip .chip { font-size:12px; padding:3px 10px; border-radius:12px;
+    border:1px solid var(--line); color:var(--dim); }
+  #envstrip .chip.ok { color:var(--ok); border-color:color-mix(in srgb, var(--ok) 40%, transparent); }
+  #envstrip .chip.bad { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 50%, transparent); }
+  #envstrip .why { flex-basis:100%; font-size:12px; color:var(--bad); }
   .msg { font-size:12px; color:var(--dim); font-weight:normal; }
   h2 { font-size:13px; margin:0 0 12px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
   label { display:block; font-size:13px; margin:10px 0 4px; }
@@ -90,6 +96,7 @@
   </div>
   <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp / zrok 公网隧道 — 每个工程独立 MCP / REST 双入口</div>
 
+  <div id="envstrip"></div>
   <div id="cards" class="cards"></div>
   <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
 
@@ -352,7 +359,9 @@ async function boot() {
   }
   await loadConfig();
   await refreshStatus();
+  await refreshEnv();
   setInterval(refreshStatus, 4000);
+  setInterval(refreshEnv, 10000);
 }
 
 async function loadConfig() {
@@ -528,6 +537,19 @@ function renderCards() {
   } catch (e) {
     showFatal("渲染工程卡片失败: " + e + " —— 请截图此提示并反馈");
   }
+}
+
+let _envShownVersion = null;
+async function refreshEnv() {
+  try {
+    const d = await jget("/api/envcheck");
+    const box = $("envstrip");
+    box.innerHTML = d.items.map(i =>
+      `<span class="chip ${i.ok ? "ok" : "bad"}" title="${esc(i.detail)}">${i.ok ? "✓" : "✗"} ${esc(i.name)}</span>`
+    ).join("")
+    + d.items.filter(i => !i.ok).map(i =>
+      `<span class="why">✗ ${esc(i.name)}：${esc(i.detail)}</span>`).join("");
+  } catch (e) { /* transient */ }
 }
 
 async function refreshStatus() {

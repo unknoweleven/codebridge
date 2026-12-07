@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import shutil
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -329,6 +331,80 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/check")
     def check() -> dict:
         return run_checks(store.load())
+
+    @router.get("/envcheck")
+    def envcheck() -> dict:
+        """One-glance health strip for the UI: every link of the chain,
+        each with ok/detail in plain language. The point is that the USER
+        should never have to play detective across logs and folders."""
+        from . import paths
+        from .process_manager import zrok_env_enabled
+
+        cfg = store.load()
+        items: list[dict] = []
+
+        def add(name: str, ok: bool, detail: str = "") -> None:
+            items.append({"name": name, "ok": bool(ok), "detail": detail})
+
+        def bundled_exists(name: str) -> bool:
+            p = Path(paths.bundled(name))
+            return p.exists() or bool(shutil.which(p))
+
+        # --- portable layout (zero-download launch depends on these) ---
+        rt = generators.runtime_python()
+        add("便携运行时", rt is not None,
+            rt or "缺 bundled\\runtime\\python.exe —— 会回退到 uv 联网下载依赖")
+        add("启动器", Path(paths.bundled("entry_runner.py")).exists(),
+            "bundled\\entry_runner.py")
+        for tool, label in (("serena", "Serena 预装包"), ("mcpo", "mcpo 预装包")):
+            d = Path(paths.bundled(f"{tool}_pkg"))
+            add(label, d.is_dir(), str(d) if d.is_dir() else f"缺 {tool}_pkg 目录")
+
+        # --- tunnel chain (this is where '看不到远程地址' comes from) ---
+        provider = generators.tunnel_provider(cfg)
+        if provider is None:
+            add("隧道", False, "frp 和 zrok 都未启用 —— 卡片只能显示本机地址")
+        else:
+            add("隧道 provider", True, provider)
+        st = manager.status()
+        zst = st.get("zrok") or {}
+        if provider == "zrok":
+            add("zrok2.exe", bundled_exists(generators.zrok_binary()),
+                generators.zrok_binary())
+            add("zrok 环境", zrok_env_enabled(),
+                "已 enable" if zrok_env_enabled() else
+                "未 enable(~/.zrok2/environment.json 不存在;token 填了才会自动 enable)")
+            shares, total = zst.get("running", 0), zst.get("total", 0)
+            if zst.get("error"):
+                add("zrok share 进程", False, zst["error"])
+            else:
+                add("zrok share 进程", shares == total and total > 0,
+                    f"{shares}/{total} 运行中")
+            urls = zst.get("urls") or {}
+            n = sum(len(v) for v in urls.values())
+            enabled = [p for p in cfg["projects"] if p.get("enabled", True)]
+            expect = 2 * len(enabled)
+            add("zrok 公网地址", n == expect and expect > 0,
+                f"{n}/{expect} 个(每工程 2 个: MCP + REST)" if expect else "无启用工程")
+        frp = cfg["frp"]
+        if provider == "frp":
+            add("frpc.exe", bundled_exists(paths.bundled("frpc.exe")),
+                paths.bundled("frpc.exe"))
+            add("frpc 进程", bool(st.get("frpc")),
+                "运行中" if st.get("frpc") else "未运行")
+            add("frps 服务器地址", bool(frp.get("server_addr")),
+                frp.get("server_addr") or "未填写")
+
+        # --- per-project process state ---
+        for p in cfg["projects"]:
+            s = st["projects"].get(p["name"], {})
+            ready = s.get("ready") or {}
+            ok = bool(ready.get("serena")) and bool(ready.get("mcpo"))
+            add(f"工程 {p['name']}", ok,
+                "就绪" if ok else "未就绪(启动中或启动失败,看卡片日志标签页)")
+
+        return {"version": __version__, "items": items,
+                "all_ok": all(i["ok"] for i in items)}
 
     @router.get("/tunnel")
     def tunnel() -> dict:

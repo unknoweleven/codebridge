@@ -278,6 +278,27 @@ class TestAuth:
         assert client.get("/api/status", headers=header).status_code == 200
 
 
+class TestEnvCheck:
+    def test_envcheck_lists_whole_chain(self, client):
+        client.post("/api/projects", json=sample_body("a"))
+        r = client.get("/api/envcheck")
+        assert r.status_code == 200
+        body = r.json()
+        names = [i["name"] for i in body["items"]]
+        # every link of the chain must be present and explain itself
+        assert any("便携运行时" in n for n in names)
+        assert any("启动器" in n for n in names)
+        assert any("Serena 预装包" in n for n in names)
+        assert any("隧道" in n for n in names)
+        assert any(n.startswith("工程 ") for n in names)
+        for i in body["items"]:
+            assert isinstance(i["ok"], bool) and i["detail"]
+        # no tunnel configured -> the strip must say so, not stay silent
+        assert body["all_ok"] is False
+        tunnel = next(i for i in body["items"] if i["name"] == "隧道")
+        assert "未启用" in tunnel["detail"]
+
+
 class TestMisc:
     def test_version(self, client):
         assert client.get("/api/version").json()["version"] == __import__("app").version.__version__
