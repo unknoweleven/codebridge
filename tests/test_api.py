@@ -211,6 +211,17 @@ class TestProjectCrud:
 
 
 class TestConfigEndpoint:
+    def test_put_config_partial_preserves_projects(self, client):
+        # regression: partial saves (tunnel/password forms) used to merge
+        # into DEFAULTS, wiping projects and everything else not in the form
+        client.post("/api/projects", json=sample_body("keepme"))
+        r = client.put("/api/config", json={"pypi_mirror": "https://m.example/simple"})
+        assert r.status_code == 200
+        names = [p["name"] for p in r.json()["projects"]]
+        assert "keepme" in names
+        cfg = client.get("/api/config").json()["config"]
+        assert cfg["pypi_mirror"] == "https://m.example/simple"
+
     def test_put_config_invalid_port_rolls_back(self, client):
         client.post("/api/projects", json=sample_body("a", ports={"serena": 8300}))
         before = client.get("/api/config").json()["config"]

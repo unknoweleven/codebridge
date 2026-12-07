@@ -34,6 +34,27 @@ if (-not (Test-Path bundled\zrok2.exe)) {
     Copy-Item "$env:TEMP\zrok2.exe" bundled\
 }
 
+# Pre-install serena + mcpo into self-contained venvs so the portable zip
+# needs ZERO package downloads on first launch (pypi.org is unreachable on
+# many mainland-China networks; uv tool run would retry forever).
+if (-not (Test-Path bundled\serena_env\Scripts\serena.exe)) {
+    Write-Host "Pre-installing serena into bundled\serena_env ..."
+    if (Test-Path bundled\serena_env) { Remove-Item -Recurse -Force bundled\serena_env }
+    python -m venv bundled\serena_env
+    & bundled\serena_env\Scripts\python.exe -m pip install -q --upgrade pip
+    & bundled\serena_env\Scripts\python.exe -m pip install -q "git+https://github.com/oraios/serena"
+    if (-not (Test-Path bundled\serena_env\Scripts\serena.exe)) { throw "serena pre-install failed" }
+}
+
+if (-not (Test-Path bundled\mcpo_env\Scripts\mcpo.exe)) {
+    Write-Host "Pre-installing mcpo into bundled\mcpo_env ..."
+    if (Test-Path bundled\mcpo_env) { Remove-Item -Recurse -Force bundled\mcpo_env }
+    python -m venv bundled\mcpo_env
+    & bundled\mcpo_env\Scripts\python.exe -m pip install -q --upgrade pip
+    & bundled\mcpo_env\Scripts\python.exe -m pip install -q mcpo
+    if (-not (Test-Path bundled\mcpo_env\Scripts\mcpo.exe)) { throw "mcpo pre-install failed" }
+}
+
 .\.venv\Scripts\pyinstaller codebridge.spec --noconfirm
 
 # guard: onedir output must contain the real exe, not just our bundled tools
@@ -43,6 +64,7 @@ if (-not (Test-Path dist\CodeBridge\CodeBridge.exe)) {
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
 Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe dist\CodeBridge\bundled\ -Force
+Copy-Item bundled\serena_env, bundled\mcpo_env dist\CodeBridge\bundled\ -Recurse -Force
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"

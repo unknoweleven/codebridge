@@ -46,7 +46,9 @@ jobs:
             "$env:TEMP\zipcheck\CodeBridge\_internal\web\index.html",
             "$env:TEMP\zipcheck\CodeBridge\bundled\uv.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\frpc.exe",
-            "$env:TEMP\zipcheck\CodeBridge\bundled\zrok2.exe"
+            "$env:TEMP\zipcheck\CodeBridge\bundled\zrok2.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\serena_env\Scripts\serena.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_env\Scripts\mcpo.exe"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f)) { throw "zip is missing $f" }
@@ -67,7 +69,7 @@ jobs:
           body: |
             便携版 zip:解压后运行 CodeBridge.exe,无需安装任何依赖。
 
-            内含 Python 运行时、全部依赖、uv、frpc 与 zrok2(隧道 provider 二选一:frp 或 zrok)。
+            内含 Python 运行时、全部依赖、uv、frpc、zrok2,以及预装好的 Serena 与 mcpo 运行环境(首次启动无需联网下载)。
             杀毒软件如报 HackTool(frpc)或 PyInstaller 误报,请参考 README 安全说明。
           files: CodeBridge-portable-v*.zip
           make_latest: true

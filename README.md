@@ -66,7 +66,7 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 | 稳定 URL | 天然固定 | 可选固定分享名(unique_names) |
 | 注意 | frpc 可能被杀软误报 | SaaS 免费账户未验证时首次访问会显示防钓鱼页 |
 
-两个 provider 同时启用会被配置校验拒绝。便携版 zip 已内含 `zrok2.exe`(构建时自动下载,
+两个 provider 同时启用会被配置校验拒绝。便携版 zip 已内含 `zrok2.exe` 以及**预装好的 Serena 与 mcpo 运行环境**(构建时安装进 `bundled/serena_env`、`bundled/mcpo_env`,首次启动不再需要联网下载任何包,
 这也是 zip 体积较大的主因);使用 zrok 只需在 zrok.io 注册获取账户 token 填入隧道设置。
 - **诊断报告**:环境信息、uv/frpc 版本、每工程 4 项健康探测(含延迟)、配置安全警告、
   最近错误抽取,一键导出 JSON

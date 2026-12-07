@@ -179,6 +179,48 @@ class TestZrokEndpoints:
         assert ep["tunnel_pending"] is False
 
 
+class TestUvEnv:
+    def test_mirror_configured(self):
+        env = generators.uv_env({"pypi_mirror": "https://mirrors.aliyun.com/pypi/simple/"})
+        assert env == {"UV_DEFAULT_INDEX": "https://mirrors.aliyun.com/pypi/simple/"}
+
+    def test_mirror_default_present(self):
+        from app.config_store import DEFAULTS
+        assert DEFAULTS["pypi_mirror"]
+
+    def test_mirror_empty_means_official(self):
+        assert generators.uv_env({"pypi_mirror": ""}) == {}
+        assert generators.uv_env({}) == {}
+
+
+class TestBundledEnv:
+    def test_serena_prefers_preinstalled_venv(self, monkeypatch, tmp_path):
+        exe = tmp_path / "serena.exe"
+        exe.write_text("", encoding="utf-8")
+        monkeypatch.setattr(generators, "serena_env_exe", lambda: str(exe))
+        project = make_cfg(projects=1)["projects"][0]
+        cmd = generators.serena_command(project)
+        assert cmd[0] == str(exe)
+        assert "start-mcp-server" in cmd and "--port" in cmd
+        assert "tool" not in cmd and "git+https" not in cmd  # no uv involved
+
+    def test_mcpo_prefers_preinstalled_venv(self, monkeypatch, tmp_path):
+        exe = tmp_path / "mcpo.exe"
+        exe.write_text("", encoding="utf-8")
+        monkeypatch.setattr(generators, "mcpo_env_exe", lambda: str(exe))
+        project = make_cfg(projects=1)["projects"][0]
+        cmd = generators.mcpo_command(project)
+        assert cmd[0] == str(exe)
+        assert "--server-type" in cmd and "streamable_http" in cmd
+
+    def test_falls_back_to_uv_without_venv(self, monkeypatch):
+        monkeypatch.setattr(generators, "serena_env_exe", lambda: None)
+        monkeypatch.setattr(generators, "mcpo_env_exe", lambda: None)
+        project = make_cfg(projects=1)["projects"][0]
+        assert "tool" in generators.serena_command(project)
+        assert "tool" in generators.mcpo_command(project)
+
+
 class TestParseShareUrl:
     def test_frontend_endpoint_format(self):
         from app.tunnel import parse_share_url

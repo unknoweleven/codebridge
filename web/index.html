@@ -115,6 +115,11 @@
       <input type="text" id="zrok_endpoint" placeholder="https://api.zrok.io">
       <div class="check"><input type="checkbox" id="zrok_names"><span>固定分享名（URL 稳定如 cb-proj-mcp.share.zrok.io；需账户支持 reserved name）</span></div>
     </div>
+    <div class="row">
+      <div><label>PyPI 镜像（uv 首次下载 Serena/mcpo 依赖用；国内网络 pypi.org 直连常被掐断）</label>
+        <input type="text" id="pypi_mirror" placeholder="https://pypi.tuna.tsinghua.edu.cn/simple">
+      </div>
+    </div>
     <div style="margin-top:12px">
       <button onclick="saveTunnel()">保存隧道设置</button>
       <button class="ghost" onclick="previewFrpc()">预览 frpc.toml</button>
@@ -361,6 +366,7 @@ function fillTunnelForm() {
   $("zrok_token").value = z.api_token || "";
   $("zrok_endpoint").value = z.api_endpoint || "";
   $("zrok_names").checked = !!z.unique_names;
+  $("pypi_mirror").value = CFG.config.pypi_mirror || "";
 }
 
 async function saveTunnel() {
@@ -378,7 +384,8 @@ async function saveTunnel() {
   z.api_endpoint = $("zrok_endpoint").value.trim();
   z.unique_names = $("zrok_names").checked;
   try {
-    const res = await jput("/api/config", { frp: f, zrok: z });
+    const res = await jput("/api/config", { frp: f, zrok: z,
+      pypi_mirror: $("pypi_mirror").value.trim() });
     CFG.config = res.config;
     renderCards();
     toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "") + (z.enabled ? "，zrok 已同步" : ""));

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import shlex
 import sys
+from pathlib import Path
+from typing import Optional
 
 from . import paths
 from .config_store import CONFIG_FILE, DEFAULT_SERENA_CONTEXT, slugify
@@ -12,13 +14,26 @@ def uv_prefix() -> list[str]:
     return [paths.bundled(exe), "tool", "run"]
 
 
+def _env_exe(env_dir: str, tool: str) -> Optional[str]:
+    """Path to a console script inside a pre-installed bundled venv, or None
+    when the venv is absent (dev checkout / fallback to uv)."""
+    exe = f"{tool}.exe" if sys.platform == "win32" else tool
+    sub = "Scripts" if sys.platform == "win32" else "bin"
+    p = Path(paths.bundled(env_dir)) / sub / exe
+    return str(p) if p.exists() else None
+
+
+def serena_env_exe() -> Optional[str]:
+    return _env_exe("serena_env", "serena")
+
+
+def mcpo_env_exe() -> Optional[str]:
+    return _env_exe("mcpo_env", "mcpo")
+
+
 def serena_command(project: dict) -> list[str]:
     ports = project["ports"]
-    cmd = [
-        *uv_prefix(),
-        "--from",
-        "git+https://github.com/oraios/serena",
-        "serena",
+    args = [
         "start-mcp-server",
         "--context",
         project.get("serena_context") or DEFAULT_SERENA_CONTEXT,
@@ -30,6 +45,17 @@ def serena_command(project: dict) -> list[str]:
         str(ports["serena"]),
         "--project",
         project["path"],
+    ]
+    exe = serena_env_exe()
+    if exe:
+        # pre-installed bundled venv: first launch needs NO network at all
+        return [exe, *args]
+    cmd = [
+        *uv_prefix(),
+        "--from",
+        "git+https://github.com/oraios/serena",
+        "serena",
+        *args,
     ]
     for mode in (project.get("serena_mode") or "").replace("；", ",").split(","):
         mode = mode.strip()
@@ -51,20 +77,30 @@ def serena_command(project: dict) -> list[str]:
     return cmd
 
 
+def uv_env(cfg: dict) -> dict:
+    """Env vars for uv-launched processes (serena, mcpo): route package
+    downloads through the configured PyPI mirror. pypi.org TLS is often
+    reset on mainland networks, which made first serena launch fail with
+    'tls handshake eof' and retry forever."""
+    mirror = (cfg.get("pypi_mirror") or "").strip()
+    return {"UV_DEFAULT_INDEX": mirror} if mirror else {}
+
+
 def mcpo_command(project: dict) -> list[str]:
     ports = project["ports"]
-    cmd = [
-        *uv_prefix(),
-        "mcpo",
+    args = [
         "--port",
         str(ports["mcpo_internal"]),
         "--server-type",
         "streamable_http",
     ]
     if project.get("api_key"):
-        cmd += ["--api-key", project["api_key"]]
-    cmd += ["--", f"http://127.0.0.1:{ports['serena']}/mcp"]
-    return cmd
+        args += ["--api-key", project["api_key"]]
+    args += ["--", f"http://127.0.0.1:{ports['serena']}/mcp"]
+    exe = mcpo_env_exe()
+    if exe:
+        return [exe, *args]
+    return [*uv_prefix(), "mcpo", *args]
 
 
 def frpc_command(cfg: dict) -> list[str]:

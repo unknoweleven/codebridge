@@ -110,7 +110,10 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.put("/config")
     def put_config(model: ConfigModel) -> dict:
         old = store.load()
-        new = store.save(model.model_dump())
+        # partial saves (tunnel form, password form) must patch over the
+        # CURRENT config — merging into DEFAULTS alone would reset any key
+        # the form doesn't send (projects included) to its default
+        new = store.save({**old, **model.model_dump()})
         errors = validate(new)
         if errors:
             store.save(old)

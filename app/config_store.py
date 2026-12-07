@@ -33,6 +33,10 @@ DEFAULTS: dict[str, Any] = {
     "projects": [],
     "ports": {"app": 8300},
     "auto_restart": True,
+    # PyPI mirror for uv (serena/mcpo first launch downloads packages);
+    # default to the Tsinghua mirror because pypi.org TLS is frequently
+    # reset on mainland-China networks ("tls handshake eof")
+    "pypi_mirror": "https://pypi.tuna.tsinghua.edu.cn/simple",
     "frp": {
         "enabled": False,
         "server_addr": "",

@@ -60,11 +60,13 @@ class ManagedProcess:
         cmd: list[str],
         auto_restart: bool = False,
         log_file: Optional[Path] = None,
+        env: Optional[dict] = None,
     ) -> None:
         self.name = name
         self.cmd = cmd
         self.auto_restart = auto_restart
         self.log_file = log_file
+        self.env = env
         self.proc: Optional[subprocess.Popen] = None
         self.logs: collections.deque[str] = collections.deque(maxlen=LOG_LINES)
         self.lock = threading.Lock()
@@ -83,6 +85,7 @@ class ManagedProcess:
         creationflags = 0
         if sys.platform == "win32":
             creationflags = subprocess.CREATE_NO_WINDOW
+        launch_env = {**os.environ, **self.env} if self.env else None
         self.proc = subprocess.Popen(
             self.cmd,
             stdout=subprocess.PIPE,
@@ -90,6 +93,7 @@ class ManagedProcess:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=launch_env,
             creationflags=creationflags,
             start_new_session=(sys.platform != "win32"),
         )
@@ -231,6 +235,7 @@ class ProcessManager:
                     cmd,
                     auto_restart=auto,
                     log_file=log_dir / f"{slug}--{comp}.log",
+                    env=generators.uv_env(cfg),
                 )
 
         serena_proc = self._procs[f"{name}:serena"]
