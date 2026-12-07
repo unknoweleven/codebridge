@@ -37,6 +37,22 @@ jobs:
         run: |
           Copy-Item CodeBridge-portable.zip "CodeBridge-portable-v${{ steps.ver.outputs.version }}.zip"
 
+      - name: Verify zip structure
+        shell: pwsh
+        run: |
+          Expand-Archive "CodeBridge-portable-v${{ steps.ver.outputs.version }}.zip" "$env:TEMP\zipcheck" -Force
+          $required = @(
+            "$env:TEMP\zipcheck\CodeBridge\CodeBridge.exe",
+            "$env:TEMP\zipcheck\CodeBridge\_internal\web\index.html",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\uv.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\frpc.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\zrok2.exe"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "zip is missing $f" }
+          }
+          Write-Host "zip structure OK"
+
       - name: Upload artifact (Actions page)
         uses: actions/upload-artifact@v4
         with:

@@ -36,6 +36,11 @@ if (-not (Test-Path bundled\zrok2.exe)) {
 
 .\.venv\Scripts\pyinstaller codebridge.spec --noconfirm
 
+# guard: onedir output must contain the real exe, not just our bundled tools
+if (-not (Test-Path dist\CodeBridge\CodeBridge.exe)) {
+    throw "dist\CodeBridge\CodeBridge.exe missing - PyInstaller onedir output unexpected"
+}
+
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
 Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe dist\CodeBridge\bundled\ -Force
 
