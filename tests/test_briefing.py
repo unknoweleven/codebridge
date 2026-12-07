@@ -42,13 +42,28 @@ class TestBriefing:
         assert "X-API-Key" in md
 
     def test_tunnel_entries_added(self):
+        cfg = _cfg()
+        cfg["zrok"] = {"enabled": True}
         ep = {"mcp": "https://abc.shares.zrok.io/mcp",
               "rest": "https://abc.shares.zrok.io",
               "docs": "https://abc.shares.zrok.io/docs",
               "via_tunnel": True}
-        md = build_briefing(_cfg(), _project(), ep)
+        md = build_briefing(cfg, _project(), ep)
         assert "https://abc.shares.zrok.io/mcp" in md
         assert "公网" in md
+        # public entries come first, local entries still present
+        assert md.index("zrok 隧道") < md.index("MCP 直连")
+        assert "127.0.0.1:9201/mcp" in md
+
+    def test_zrok_enabled_but_url_not_ready_is_explicit(self):
+        cfg = _cfg()
+        cfg["zrok"] = {"enabled": True}
+        ep = {"mcp": "", "rest": "", "docs": "", "via_tunnel": False}
+        md = build_briefing(cfg, _project(), ep)
+        assert "地址未就绪" in md
+        assert "重新获取本须知" in md
+        # local entries must still be listed as fallback
+        assert "http://127.0.0.1:9121/mcp" in md
 
     def test_context_expectations(self):
         md = build_briefing(_cfg(), _project(), ENDPOINTS)

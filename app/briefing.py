@@ -6,6 +6,7 @@ like, the sandbox facts of Serena's shell, and the recommended workflow.
 """
 from __future__ import annotations
 
+from .generators import tunnel_provider
 
 # expected exposed-tool counts, measured on real Serena (v2.1.x)
 CONTEXT_TOOL_COUNTS = {"claude-code": 21, "agent": 28}
@@ -17,9 +18,29 @@ _SINGLE_PROJECT_CONTEXTS = (
 
 
 def _entries(cfg: dict, project: dict, endpoints: dict) -> list[tuple[str, str, str]]:
-    """(purpose, url, auth) rows for the briefing table."""
+    """(purpose, url, auth) rows for the briefing table.
+
+    Public tunnel entries come first (remote agents need them most); local
+    entries always follow. When a tunnel provider is enabled but its public
+    address is not resolved yet, we say so explicitly instead of silently
+    omitting it."""
     ports = project["ports"]
-    rows = [
+    rows: list[tuple[str, str, str]] = []
+    has_public = bool(endpoints.get("via_tunnel") and endpoints.get("mcp"))
+    provider = tunnel_provider(cfg)
+    if provider == "zrok":
+        if has_public:
+            rows.append(("MCP 公网入口(zrok 隧道)", endpoints["mcp"], "Bearer"))
+            rows.append(("REST 公网入口(zrok 隧道, 文档在 /docs)",
+                         endpoints["rest"], "Bearer"))
+        else:
+            rows.append(("zrok 公网入口(已启用, 地址未就绪 —— 请确认隧道已启动、本工程已开启;"
+                         "分享建立后重新获取本须知)", "(等待分享 URL)", "-"))
+    elif provider == "frp" and has_public:
+        rows.append(("MCP 公网入口(frp 隧道)", endpoints["mcp"], "Bearer"))
+        rows.append(("REST 公网入口(frp 隧道, 文档在 /docs)",
+                     endpoints["rest"], "Bearer"))
+    rows += [
         ("MCP 直连(本机/局域网, 无鉴权)",
          f"http://127.0.0.1:{ports['serena']}/mcp", "无"),
         ("MCP 网关(本机, 带鉴权+访问记录)",
@@ -28,10 +49,6 @@ def _entries(cfg: dict, project: dict, endpoints: dict) -> list[tuple[str, str, 
          f"http://127.0.0.1:{ports['gw_rest']} (文档: http://127.0.0.1:{ports['gw_rest']}/docs)",
          "Bearer"),
     ]
-    if endpoints.get("via_tunnel") and endpoints.get("mcp"):
-        rows.append(("MCP 公网入口(隧道)", endpoints["mcp"], "Bearer"))
-    if endpoints.get("via_tunnel") and endpoints.get("docs"):
-        rows.append(("REST 公网入口(隧道, /docs 看 API)", endpoints["rest"], "Bearer"))
     return rows
 
 
@@ -62,6 +79,7 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
         add(f"| {purpose} | `{url}` | {auth} |")
     add("")
     add("协议说明:MCP 入口为 **Streamable HTTP**,路径 `/mcp`,标准 initialize 握手;")
+    add("局域网设备访问本机入口时,把 `127.0.0.1` 换成本机的局域网 IP。")
     add("REST 入口由 mcpo 自动生成,浏览器打开 `/docs` 可看全部 API。")
     add("推荐:能连 MCP 的 agent 用 MCP 入口;只能 HTTP 的 agent 用 REST 入口。")
     if api_key:
