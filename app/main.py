@@ -35,7 +35,11 @@ def create_app(store: ConfigStore, manager: ProcessManager) -> FastAPI:
                 status_code=401,
                 headers={"WWW-Authenticate": 'Basic realm="CodeBridge"'},
             )
-        return await call_next(request)
+        response = await call_next(request)
+        # never cache the UI: an old index.html from a previous version would
+        # render against a new backend API and fail silently
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     app.include_router(build_router(store, manager))
     app.mount("/", StaticFiles(directory=str(resource_dir() / "web"), html=True), name="web")

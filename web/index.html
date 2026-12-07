@@ -286,6 +286,17 @@ let currentPorts = { project: "", ports: {} };
 
 const $ = id => document.getElementById(id);
 
+// surface any script error visibly instead of failing silently
+function showFatal(msg) {
+  const t = $("toast");
+  t.textContent = "页面错误: " + msg;
+  t.style.background = "#8a1f2b";
+  t.style.display = "block";
+  setTimeout(() => { t.style.display = "none"; t.style.background = ""; }, 12000);
+}
+window.addEventListener("error", e => showFatal(e.message));
+window.addEventListener("unhandledrejection", e => showFatal(String(e.reason)));
+
 function toast(text) {
   const t = $("toast");
   t.textContent = text;
@@ -435,6 +446,7 @@ function renderCards() {
   const box = $("cards");
   const projects = CFG.projects || [];
   $("empty").style.display = projects.length ? "none" : "block";
+  try {
   box.innerHTML = projects.map(p => {
     const st = p.status || {};
     const ready = st.ready || {};
@@ -472,6 +484,9 @@ function renderCards() {
       </div>
     </div>`;
   }).join("");
+  } catch (e) {
+    showFatal("渲染工程卡片失败: " + e + " —— 请截图此提示并反馈");
+  }
 }
 
 async function refreshStatus() {
