@@ -332,3 +332,92 @@ class TestForwardedFor:
             assert rows and rows[0]["ip"] == "127.0.0.5"
         finally:
             gw.stop()
+
+
+DOCS_SHELL = (
+    b'<!DOCTYPE html><html><head>'
+    b'<link href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css" rel="stylesheet">'
+    b'</head><body><script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js">'
+    b'</script></body></html>'
+)
+
+
+@pytest.fixture()
+def docs_upstream():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/docs":
+                body = DOCS_SHELL
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+            else:
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+class TestOfflineDocs:
+    def test_docs_rewrites_cdn_to_local(self, access_db, docs_upstream):
+        gw = Gateway(listen_port=free_port(), target_port=docs_upstream, project="p")
+        assert gw.start()
+        try:
+            with socket.create_connection(("127.0.0.1", gw.listen_port), timeout=5) as s:
+                s.sendall(b"GET /docs HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+                raw = b""
+                while True:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    raw += chunk
+            assert b"cdn.jsdelivr.net" not in raw
+            assert b"/-/swagger/swagger-ui.css" in raw
+            assert b"/-/swagger/swagger-ui-bundle.js" in raw
+            assert raw.startswith(b"HTTP/1.1 200 OK")
+        finally:
+            gw.stop()
+
+    def test_swagger_assets_served_locally(self, access_db, docs_upstream):
+        gw = Gateway(listen_port=free_port(), target_port=docs_upstream, project="p")
+        assert gw.start()
+        try:
+            with socket.create_connection(("127.0.0.1", gw.listen_port), timeout=5) as s:
+                s.sendall(b"GET /-/swagger/swagger-ui.css HTTP/1.1\r\nHost: t\r\n"
+                          b"Connection: close\r\n\r\n")
+                raw = b""
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+            assert raw.startswith(b"HTTP/1.1 200 OK")
+            assert b"text/css" in raw
+            assert len(raw) > 100000  # the real bundled asset, not a stub
+
+            with socket.create_connection(("127.0.0.1", gw.listen_port), timeout=5) as s:
+                s.sendall(b"GET /-/swagger/nope.js HTTP/1.1\r\nHost: t\r\n"
+                          b"Connection: close\r\n\r\n")
+                raw = s.recv(4096)
+            assert raw.startswith(b"HTTP/1.1 404")
+        finally:
+            gw.stop()
+
+    def test_other_paths_still_proxied(self, access_db, docs_upstream):
+        gw = Gateway(listen_port=free_port(), target_port=docs_upstream, project="p")
+        assert gw.start()
+        try:
+            raw = send_request(gw.listen_port)  # path / -> upstream JSON
+            assert b"HTTP/1.0 200 OK" in raw or b"HTTP/1.1 200 OK" in raw
+            assert b"application/json" in raw
+        finally:
+            gw.stop()

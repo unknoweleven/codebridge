@@ -10,13 +10,26 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .paths import base_dir
+from .paths import base_dir, resource_dir
 
 PROXY_V2_SIG = b"\r\n\r\n\x00\r\nQUIT\n"
 DB_PATH = base_dir() / "access.db"
 _db_lock = threading.Lock()
 MAX_HEAD_BYTES = 64 * 1024
 MAX_BODY_BYTES = 32 * 1024 * 1024
+
+# mcpo's /docs shell pulls swagger-ui from cdn.jsdelivr.net, which is often
+# unreachable (notably in mainland China) and leaves the page blank. We bundle
+# the assets and rewrite the references, so docs work fully offline.
+SWAGGER_CDN_PREFIX = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/"
+SWAGGER_ASSETS = {
+    "swagger-ui.css": "text/css; charset=utf-8",
+    "swagger-ui-bundle.js": "application/javascript; charset=utf-8",
+}
+
+
+def _swagger_dir() -> Path:
+    return resource_dir() / "web" / "vendor" / "swagger"
 
 
 def _record(project: str, ip: str, request_line: str, status_line: str, bytes_in: int,
@@ -245,6 +258,96 @@ class Gateway:
     def _plain_response(status_line: str, extra: str = "") -> bytes:
         return (f"{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n{extra}\r\n").encode()
 
+    async def _fetch_upstream_all(self, path: str) -> tuple[Optional[str], bytes]:
+        """GET a path from the upstream and buffer the whole response."""
+        reader = writer = None
+        for attempt in range(3):
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", self.target_port)
+                break
+            except OSError:
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
+        if writer is None:
+            return None, b""
+        try:
+            req = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.target_port}\r\n"
+                   "Accept: */*\r\nConnection: close\r\n\r\n")
+            writer.write(req.encode())
+            await writer.drain()
+            data = bytearray()
+            while True:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=15)
+                if not chunk:
+                    break
+                data += chunk
+                if len(data) > 8 * 1024 * 1024:
+                    break
+            return self._first_line(bytes(data)), bytes(data)
+        except (asyncio.TimeoutError, ConnectionError, OSError):
+            return None, b""
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _serve_docs(self, client_writer, ip, request_line, bytes_in, started) -> None:
+        first, raw = await self._fetch_upstream_all("/docs")
+        if not first or " 200" not in first:
+            try:
+                client_writer.write(self._plain_response("HTTP/1.1 502 Bad Gateway"))
+                await client_writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            client_writer.close()
+            _record(self.project, ip, request_line, "502", bytes_in, 0,
+                    int((time.time() - started) * 1000), False)
+            return
+        _, _, body = raw.partition(b"\r\n\r\n")
+        html = body.decode("utf-8", errors="replace")
+        for asset in SWAGGER_ASSETS:
+            html = html.replace(f"{SWAGGER_CDN_PREFIX}{asset}", f"/-/swagger/{asset}")
+        payload = html.encode("utf-8")
+        try:
+            client_writer.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                 f"Content-Length: {len(payload)}\r\nCache-Control: no-store\r\n"
+                 "Connection: close\r\n\r\n").encode() + payload)
+            await client_writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        client_writer.close()
+        _record(self.project, ip, request_line, "200", bytes_in, len(payload),
+                int((time.time() - started) * 1000), False)
+
+    async def _serve_swagger_asset(self, client_writer, name, ip, request_line,
+                                   bytes_in, started) -> None:
+        ctype = SWAGGER_ASSETS.get(name)
+        fpath = _swagger_dir() / name if ctype else None
+        if not ctype or not fpath or not fpath.exists():
+            try:
+                client_writer.write(self._plain_response("HTTP/1.1 404 Not Found"))
+                await client_writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            client_writer.close()
+            _record(self.project, ip, request_line, "404", bytes_in, 0,
+                    int((time.time() - started) * 1000), False)
+            return
+        payload = fpath.read_bytes()
+        try:
+            client_writer.write(
+                (f"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n"
+                 f"Content-Length: {len(payload)}\r\nCache-Control: max-age=86400\r\n"
+                 "Connection: close\r\n\r\n").encode() + payload)
+            await client_writer.drain()
+        except (ConnectionError, OSError):
+            pass
+        client_writer.close()
+        _record(self.project, ip, request_line, "200", bytes_in, len(payload),
+                int((time.time() - started) * 1000), False)
+
     async def _handle(self, client_reader, client_writer) -> None:
         started = time.time()
         peer = client_writer.get_extra_info("peername")
@@ -328,6 +431,15 @@ class Gateway:
             return
 
         target_reader = target_writer = None
+        path = request_line.split(" ")[1].split("?")[0] if request_line else ""
+        if method == "GET" and path.rstrip("/") == "/docs":
+            await self._serve_docs(client_writer, ip, request_line, bytes_in, started)
+            return
+        if method == "GET" and path.startswith("/-/swagger/"):
+            await self._serve_swagger_asset(
+                client_writer, path[len("/-/swagger/"):], ip, request_line,
+                bytes_in, started)
+            return
         for attempt in range(3):
             try:
                 target_reader, target_writer = await asyncio.open_connection("127.0.0.1", self.target_port)

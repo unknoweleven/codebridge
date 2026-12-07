@@ -83,6 +83,8 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
   (ignored_paths,大仓库/monorepo 必配)。后三项写入工程目录 `.serena/project.yml`(已有内容保留),首次保存会
   自动重启该工程一次使其生效;只读/排除工具仅对单工程模式 context(claude-code、ide、vscode 等)生效——
   `agent`/`chatgpt`/`codex` 允许切换工程,Serena 设计上忽略项目级工具裁剪
+- **REST 文档全离线可用**:网关自动改写 mcpo 的 `/docs` 页面,bundled swagger-ui 资源本地直供
+  (原版从 cdn.jsdelivr.net 拉取,国内经常整页空白)——`/docs` 与 `/openapi.json` 在本机、公网隧道均可用
 - **Agent 接入须知(一键复制)**:工程卡片 →「Agent 须知」——按工程自动生成完整的 agent 交付文档
   (Markdown):全部入口 URL(本机/网关/公网隧道)+ 鉴权说明、本工程的 context 与工具数预期、只读/排除工具/
   忽略路径等能力边界、Serena shell 环境事实(uv 自组依赖、禁长驻进程、非交互)、推荐开发闭环;整段复制发给
