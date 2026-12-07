@@ -374,7 +374,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             add("zrok 环境", zrok_env_enabled(),
                 "已 enable" if zrok_env_enabled() else
                 "未 enable(~/.zrok2/environment.json 不存在;token 填了才会自动 enable)")
-            shares, total = zst.get("running", 0), zst.get("total", 0)
+            # NOTE: status()['zrok']['running'] is a BOOLEAN; the live count lives in 'shares'
+            shares, total = zst.get("shares", 0), zst.get("total", 0)
             if zst.get("error"):
                 add("zrok share 进程", False, zst["error"])
             else:

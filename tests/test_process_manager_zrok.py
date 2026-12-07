@@ -41,10 +41,14 @@ def test_stop_all_stops_zrok_shares():
     assert manager._zrok_keys == []
 
 
-def test_stop_project_stops_its_zrok_shares():
+def test_stop_project_leaves_zrok_shares_alive():
+    # shares belong to _sync_tunnel's signature-diffed lifecycle, NOT to the
+    # per-project start/stop cycle: killing them here meant every click on
+    # 启动 murdered the shares the boot-time sync had just started, so the
+    # public URLs never resolved. Project deletion/disable still rebuilds the
+    # share set via the changed zrok signature.
     manager, procs = make_manager()
     manager.stop_project("p1")
-    assert procs["p1:zrok_mcp"].stopped
-    assert procs["p1:zrok_rest"].stopped
-    assert "p1:zrok_mcp" not in manager._procs
-    assert manager._zrok_keys == []
+    assert not procs["p1:zrok_mcp"].stopped
+    assert not procs["p1:zrok_rest"].stopped
+    assert manager._zrok_keys == ["p1:zrok_mcp", "p1:zrok_rest"]

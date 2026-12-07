@@ -61,12 +61,20 @@ class ManagedProcess:
         auto_restart: bool = False,
         log_file: Optional[Path] = None,
         env: Optional[dict] = None,
+        file_logs: bool = False,
     ) -> None:
         self.name = name
         self.cmd = cmd
         self.auto_restart = auto_restart
         self.log_file = log_file
         self.env = env
+        # zrok2's --headless output is BLOCK-BUFFERED when stdout is a pipe:
+        # it can sit silent forever and the share URL never becomes parseable.
+        # With stdout redirected to a FILE it emits promptly (verified). So
+        # file_logs=True redirects stdout/stderr straight into log_file and a
+        # tail thread feeds the lines back into self.logs.
+        self.file_logs = file_logs
+        self._fh = None
         self.proc: Optional[subprocess.Popen] = None
         self.logs: collections.deque[str] = collections.deque(maxlen=LOG_LINES)
         self.lock = threading.Lock()
@@ -86,6 +94,19 @@ class ManagedProcess:
         if sys.platform == "win32":
             creationflags = subprocess.CREATE_NO_WINDOW
         launch_env = {**os.environ, **self.env} if self.env else None
+        if self.file_logs and self.log_file is not None:
+            self._fh = open(self.log_file, "ab")
+            self.proc = subprocess.Popen(
+                self.cmd,
+                stdout=self._fh,
+                stderr=subprocess.STDOUT,
+                env=launch_env,
+                creationflags=creationflags,
+                start_new_session=(sys.platform != "win32"),
+            )
+            threading.Thread(target=self._tail_log_file, daemon=True).start()
+            self.log(f"[codebridge] started pid={self.proc.pid}: {shlex.join(self.cmd)}")
+            return
         self.proc = subprocess.Popen(
             self.cmd,
             stdout=subprocess.PIPE,
@@ -110,6 +131,12 @@ class ManagedProcess:
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
             self.proc = None
+            if self._fh:
+                try:
+                    self._fh.close()
+                except OSError:
+                    pass
+                self._fh = None
             self.log("[codebridge] stopped")
 
     def _kill_tree(self) -> None:
@@ -125,6 +152,22 @@ class ManagedProcess:
 
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
+
+    def _tail_log_file(self) -> None:
+        """Feed the redirected log file back into self.logs so the UI log tab
+        and the zrok share-URL watcher see the same stream as with pipes."""
+        try:
+            with open(self.log_file, "r", encoding="utf-8", errors="replace") as f:
+                while True:
+                    line = f.readline()
+                    if line:
+                        self.logs.append(line.rstrip("\n"))
+                        continue
+                    if self.proc is None or self.proc.poll() is not None:
+                        break
+                    time.sleep(0.3)
+        except OSError:
+            pass
 
     def log(self, line: str) -> None:
         self.logs.append(line)
@@ -221,6 +264,13 @@ class ProcessManager:
     def _start_project_inner(self, cfg: dict, project: dict) -> dict:
         name = project["name"]
         ports = project["ports"]
+        # bring the tunnel up with the local chain: the user's mental model is
+        # "点启动 → 本地服务起来 → 远程地址出现"。start_project used to never
+        # touch the tunnel (only config saves did via reconcile), so after an
+        # app restart the zrok shares stayed dead and public URLs never
+        # appeared even though everything else was green. sig-diff guards make
+        # this a no-op when the tunnel already matches the config.
+        self._sync_tunnel(cfg)
         with self._lock:
             self._stop_project_locked(name)
             log_dir = paths.log_dir()
@@ -291,14 +341,12 @@ class ProcessManager:
             gw = self._gateways.pop(f"{name}:{kind}", None)
             if gw:
                 gw.stop()
-        for kind in ("zrok_mcp", "zrok_rest"):
-            proc = self._procs.pop(f"{name}:{kind}", None)
-            if proc:
-                proc.stop()
-            try:
-                self._zrok_keys.remove(f"{name}:{kind}")
-            except ValueError:
-                pass
+        # NOTE: zrok shares are NOT stopped here. Their lifecycle belongs to
+        # _sync_tunnel (signature-diffed), not to per-project start/stop:
+        # killing them here meant every click on 启动 murdered the shares the
+        # boot-time sync had just started, and public URLs never resolved.
+        # Project deletion/disabling still rebuilds the share set because the
+        # zrok signature changes and _sync_tunnel recreates it.
 
     def _start_project_gateways(self, project: dict) -> None:
         name = project["name"]
@@ -455,6 +503,7 @@ class ProcessManager:
                         generators.zrok_share_command(cfg, proj, kind),
                         auto_restart=auto,
                         log_file=log_dir / f"{slug}--zrok_{kind}.log",
+                        file_logs=True,
                     )
                     proc.start()
                     self._procs[key] = proc
@@ -502,6 +551,12 @@ class ProcessManager:
             self._procs.get(k) and self._procs[k].is_running()
             for k in self._zrok_keys
         )
+
+    def sync_tunnel(self, cfg: dict) -> None:
+        """Public entry so the app can bring the tunnel up at startup (shares
+        proxy to the local gateway ports, so starting them before any project
+        is launched is harmless and lets public URLs resolve early)."""
+        self._sync_tunnel(cfg)
 
     def start_all(self, cfg: dict) -> None:
         for key in list(self._procs):

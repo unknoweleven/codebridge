@@ -36,6 +36,8 @@ class FakeManager:
 
     def start_project(self, cfg, project):
         self._log("start_project", name=project["name"])
+        # mirror the real manager: starting a project must bring the tunnel up
+        self._sync_tunnel(cfg)
         self.running.add(project["name"])
 
     def stop_project(self, name):
@@ -278,6 +280,18 @@ class TestAuth:
         assert client.get("/api/status", headers=header).status_code == 200
 
 
+class TestStartTriggersTunnelSync:
+    def test_start_project_syncs_tunnel(self, client):
+        # regression: the user's zrok shares never started after an app
+        # restart because only config saves triggered the tunnel sync
+        client.post("/api/projects", json=sample_body("a"))
+        client.manager.calls.clear()
+        r = client.post("/api/projects/start", json={"name": "a"})
+        assert r.status_code == 200
+        events = [e for e, _ in client.manager.calls]
+        assert "sync_tunnel" in events
+
+
 class TestEnvCheck:
     def test_envcheck_lists_whole_chain(self, client):
         client.post("/api/projects", json=sample_body("a"))
@@ -300,6 +314,29 @@ class TestEnvCheck:
 
 
 class TestMisc:
+    def test_envcheck_share_count_reads_shares_not_running(self, client):
+        # regression: status()['zrok']['running'] is a BOOLEAN (True/2 was printed
+        # in the health strip and the check always failed even with 2/2 alive);
+        # the live count lives in 'shares'.
+        real_status = client.manager.status
+
+        def zrok_status():
+            st = real_status()
+            st["zrok"] = {"running": True, "shares": 2, "total": 2,
+                          "error": "", "urls": {"projA": {"mcp": "https://x/mcp", "rest": "https://x"}}}
+            return st
+
+        client.manager.status = zrok_status
+        cfg = client.get("/api/config").json()["config"]
+        cfg["zrok"]["enabled"] = True
+        cfg["zrok"]["api_token"] = "t"
+        client.put("/api/config", json=cfg)
+        client.post("/api/projects", json=sample_body())
+        body = client.get("/api/envcheck").json()
+        share = next(i for i in body["items"] if "share" in i["name"])
+        assert share["ok"] is True
+        assert share["detail"].startswith("2/2")
+
     def test_version(self, client):
         assert client.get("/api/version").json()["version"] == __import__("app").version.__version__
 

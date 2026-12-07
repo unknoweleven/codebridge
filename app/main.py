@@ -54,6 +54,14 @@ def main() -> None:
 
     store = ConfigStore()
     manager = ProcessManager()
+    # bring the tunnel up at boot (before the server accepts requests):
+    # previously shares/frpc only started when a config save triggered
+    # reconcile, so after an app restart the tunnel stayed dead and public
+    # URLs never appeared until the user re-saved settings
+    try:
+        manager.sync_tunnel(store.load())
+    except Exception:
+        pass  # never block app boot on the tunnel; /api/envcheck reports it
     port = store.load()["ports"]["app"]
 
     if args.headless:
