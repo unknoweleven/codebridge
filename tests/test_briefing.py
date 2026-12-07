@@ -41,6 +41,25 @@ class TestBriefing:
         assert "Authorization: Bearer" in md
         assert "X-API-Key" in md
 
+    def test_full_api_key_and_probe_exposed(self):
+        md = build_briefing(_cfg(), _project(), ENDPOINTS)
+        # the complete key must appear (a masked key is useless to an agent)
+        assert "secret-key-123456" in md
+        assert "Authorization: Bearer secret-key-123456" in md
+        assert "X-API-Key: secret-key-123456" in md
+        # ready-to-run MCP handshake probe containing the key
+        assert "curl -X POST http://127.0.0.1:9201/mcp" in md
+        assert "-H 'Authorization: Bearer secret-key-123456'" in md
+        assert '"method":"initialize"' in md
+        # plaintext-secret warning
+        assert "明文密钥" in md
+
+    def test_no_api_key_warns_unauthenticated(self):
+        md = build_briefing(_cfg(), _project(api_key=""), ENDPOINTS)
+        assert "未设置 api_key" in md
+        assert "设置 api_key" in md
+        assert "secret-key-123456" not in md
+
     def test_tunnel_entries_added(self):
         cfg = _cfg()
         cfg["zrok"] = {"enabled": True}

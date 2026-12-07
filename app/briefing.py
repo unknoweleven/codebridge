@@ -83,11 +83,29 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
     add("REST 入口由 mcpo 自动生成,浏览器打开 `/docs` 可看全部 API。")
     add("推荐:能连 MCP 的 agent 用 MCP 入口;只能 HTTP 的 agent 用 REST 入口。")
     if api_key:
-        shown = api_key if len(api_key) <= 8 else api_key[:4] + "…" + api_key[-4:]
         add("")
-        add(f"**鉴权**:网关入口请求头二选一 —— "
-            f"`Authorization: Bearer <api_key>` 或 `X-API-Key: <api_key>`"
-            f"(api_key 向 CodeBridge 主人索取;界面上显示为 `{shown}` 全文可复制)。")
+        add(f"**鉴权(本工程 api_key:`{api_key}`)**:网关与公网入口请求头二选一 ——")
+        add("")
+        add("```")
+        add(f"Authorization: Bearer {api_key}")
+        add(f"X-API-Key: {api_key}")
+        add("```")
+        add("")
+        add("⚠️ 本文档包含明文密钥:只发给你的 agent,不要公开张贴;泄露后请在 CodeBridge 界面更换 api_key。")
+        add("")
+        mcp_url = endpoints.get("mcp") or ""
+        if mcp_url:
+            add("自测可用(复制整行执行,MCP 握手成功说明钥匙与地址都对):")
+            body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
+            add("```")
+            add(f"curl -X POST {mcp_url} -H 'Content-Type: application/json' "
+                "-H 'Accept: application/json, text/event-stream' "
+                f"-H 'Authorization: Bearer {api_key}' -d '{body}'")
+            add("```")
+    else:
+        add("")
+        add("⚠️ 本工程未设置 api_key:任何能连到这些入口的 agent 都可以访问。")
+        add("如果用了公网隧道,请让主人在 CodeBridge 界面给工程设置 api_key。")
 
     add("")
     add("## 2. 本工程的 Serena 配置(你的能力边界)")
