@@ -54,6 +54,12 @@ class FakeManager:
     def tunnel_running(self):
         return False
 
+    def start_project_async(self, cfg, project):
+        self.start_project(cfg, project)
+
+    def start_all_async(self, cfg):
+        self.start_all(cfg)
+
     def start_all(self, cfg):
         self._log("start_all")
         for p in cfg["projects"]:
@@ -163,26 +169,33 @@ class TestProjectCrud:
         client.post("/api/projects", json=sample_body("a"))
         seen = {}
 
-        def fake_mcp(host, port, key, timeout=10.0):
-            seen["mcp"] = (host, port, key)
-            return {"ok": True, "kind": "mcp", "summary": "握手 OK", "latency_ms": 5}
+        def fake_mcp(url, key, timeout=10.0):
+            seen["mcp"] = (url, key)
+            return {"ok": True, "kind": "mcp", "summary": "握手 OK",
+                    "latency_ms": 5, "tools": 21}
 
-        def fake_rest(host, port, key, timeout=10.0):
-            seen["rest"] = (host, port, key)
+        def fake_rest(url, key, timeout=10.0):
+            seen["rest"] = (url, key)
             return {"ok": False, "kind": "rest", "error": "HTTP 401"}
 
         import app.probe as probe_mod
-        monkeypatch.setattr(probe_mod, "probe_mcp", fake_mcp)
-        monkeypatch.setattr(probe_mod, "probe_rest", fake_rest)
+        monkeypatch.setattr(probe_mod, "probe_mcp_url", fake_mcp)
+        monkeypatch.setattr(probe_mod, "probe_rest_url", fake_rest)
         ports = client.get("/api/config").json()["config"]["projects"][0]["ports"]
 
         r = client.post("/api/projects/test", json={"name": "a", "kind": "mcp"})
         assert r.status_code == 200 and r.json()["ok"] is True
-        assert seen["mcp"] == ("127.0.0.1", ports["gw_mcp"], "k1")
+        assert seen["mcp"] == (f"http://127.0.0.1:{ports['gw_mcp']}/mcp", "k1")
+        assert "本地:" in r.json()["summary"]
 
         r = client.post("/api/projects/test", json={"name": "a", "kind": "rest"})
         assert r.status_code == 200 and r.json()["ok"] is False
-        assert seen["rest"] == ("127.0.0.1", ports["gw_rest"], "k1")
+        assert seen["rest"] == (f"http://127.0.0.1:{ports['gw_rest']}", "k1")
+
+        assert client.post("/api/projects/test",
+                           json={"name": "nope", "kind": "mcp"}).status_code == 404
+        assert client.post("/api/projects/test",
+                           json={"name": "a", "kind": "bogus"}).status_code == 400
 
         assert client.post("/api/projects/test",
                            json={"name": "nope", "kind": "mcp"}).status_code == 404

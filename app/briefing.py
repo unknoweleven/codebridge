@@ -82,6 +82,12 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
     add("局域网设备访问本机入口时,把 `127.0.0.1` 换成本机的局域网 IP。")
     add("REST 入口由 mcpo 自动生成,浏览器打开 `/docs` 可看全部 API。")
     add("推荐:能连 MCP 的 agent 用 MCP 入口;只能 HTTP 的 agent 用 REST 入口。")
+    if tunnel_provider(cfg) is None:
+        add("")
+        add("ℹ️ 目前没有公网入口:上面的地址只有本机和同一局域网里的设备能连。"
+            "要远程访问——在 CodeBridge 界面「隧道」区启用 zrok 并填 account token"
+            "(zrok.io 控制台免费获取;或改用自备 frps 服务器的 frp)。"
+            "隧道跑起来后重新获取本须知,公网地址会出现在表格最上面。")
     if api_key:
         add("")
         add(f"**鉴权(本工程 api_key:`{api_key}`)**:网关与公网入口请求头二选一 ——")

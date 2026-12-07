@@ -160,11 +160,23 @@ class TestZrokEndpoints:
         assert ep["docs"] == "https://abc.share.zrok.io/docs"
         assert ep["via_tunnel"] is True
 
-    def test_endpoints_empty_before_url_known(self):
+    def test_local_fallback_before_url_known(self):
         cfg = make_cfg(projects=1, zrok={"enabled": True})
         ep = generators.project_endpoints(cfg, cfg["projects"][0], zrok_urls={})
-        assert ep["mcp"] == "" and ep["rest"] == "" and ep["docs"] == ""
-        assert ep["via_tunnel"] is False
+        # blank fields are useless: fall back to the local gateway entries
+        assert ep["mcp"].startswith("http://127.0.0.1:")
+        assert "/mcp" in ep["mcp"]
+        assert ep["rest"].startswith("http://127.0.0.1:")
+        assert ep["docs"].endswith("/docs")
+        assert ep["via_tunnel"] is True
+        assert ep["tunnel_pending"] is True
+
+    def test_zrok_ready_has_no_pending_flag(self):
+        cfg = make_cfg(projects=1, zrok={"enabled": True})
+        urls = {"proj0": {"mcp": "https://abc.share.zrok.io",
+                          "rest": "https://abc.share.zrok.io"}}
+        ep = generators.project_endpoints(cfg, cfg["projects"][0], zrok_urls=urls)
+        assert ep["tunnel_pending"] is False
 
 
 class TestParseShareUrl:

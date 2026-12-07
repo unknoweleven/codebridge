@@ -185,6 +185,16 @@ class ProcessManager:
     def _slug(name: str) -> str:
         return slugify(name)
 
+    def start_project_async(self, cfg: dict, project: dict) -> None:
+        """Start in a background thread: first serena launch may download
+        packages via uvx for minutes; API calls must never block on it."""
+        threading.Thread(target=self.start_project, args=(cfg, project),
+                         daemon=True, name=f"start:{project['name']}").start()
+
+    def start_all_async(self, cfg: dict) -> None:
+        threading.Thread(target=self.start_all, args=(cfg,),
+                         daemon=True, name="start-all").start()
+
     def start_project(self, cfg: dict, project: dict) -> dict:
         name = project["name"]
         ports = project["ports"]
@@ -506,11 +516,11 @@ class ProcessManager:
             changed = name not in old or old[name] != proj
             if name not in old:
                 if proj.get("enabled", True):
-                    self.start_project(new_cfg, proj)
+                    self.start_project_async(new_cfg, proj)
             elif changed:
                 self.stop_project(name)
                 if was_running and proj.get("enabled", True):
-                    self.start_project(new_cfg, proj)
+                    self.start_project_async(new_cfg, proj)
 
         tunnel_changed = (
             generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg)

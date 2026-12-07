@@ -151,7 +151,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             store.save(old)
             raise HTTPException(400, "; ".join(errors))
         if model.start and model.enabled:
-            manager.start_project(new, project)
+            manager.start_project_async(new, project)   # background: never block
         manager._sync_tunnel(new)
         return {"projects": project_list(new), "status": manager.status()}
 
@@ -209,7 +209,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         project = next((p for p in cfg["projects"] if p["name"] == model.name), None)
         if project is None:
             raise HTTPException(404, f"project not found: {model.name}")
-        manager.start_project(cfg, project)
+        manager.start_project_async(cfg, project)   # background: never block
         return {"status": manager.status()}
 
     @router.post("/projects/stop")
@@ -225,7 +225,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         cfg = store.load()
         if not cfg["projects"]:
             raise HTTPException(400, "no projects configured")
-        manager.start_all(cfg)
+        manager.start_all_async(cfg)   # background: never block
         return {"status": manager.status()}
 
     @router.post("/projects/test")
@@ -236,11 +236,35 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             raise HTTPException(404, f"project not found: {model.name}")
         if model.kind not in ("mcp", "rest"):
             raise HTTPException(400, "kind must be 'mcp' or 'rest'")
-        ports = project["ports"]
         key = project.get("api_key", "")
+        ep = generators.project_endpoints(cfg, project, manager.zrok_public_urls())
+        local_url = (f"http://127.0.0.1:{project['ports']['gw_mcp']}/mcp"
+                     if model.kind == "mcp"
+                     else f"http://127.0.0.1:{project['ports']['gw_rest']}")
         if model.kind == "mcp":
-            return probe_mod.probe_mcp("127.0.0.1", ports["gw_mcp"], key)
-        return probe_mod.probe_rest("127.0.0.1", ports["gw_rest"], key)
+            local = probe_mod.probe_mcp_url(local_url, key)
+        else:
+            local = probe_mod.probe_rest_url(local_url, key)
+        remote = None
+        if ep.get("via_tunnel") and not ep.get("tunnel_pending"):
+            remote_url = ep["mcp"] if model.kind == "mcp" else ep["rest"]
+            if remote_url and remote_url != local_url:
+                if model.kind == "mcp":
+                    remote = probe_mod.probe_mcp_url(remote_url, key)
+                else:
+                    remote = probe_mod.probe_rest_url(remote_url, key)
+        ok = local["ok"] and (remote is None or remote["ok"])
+        local_txt = (f"{local['summary']}({local['latency_ms']}ms)"
+                     if local["ok"] else local["error"])
+        summary = f"本地:{local_txt}"
+        if remote is None:
+            summary += ";公网:未启用隧道(仅本机/局域网可用)"
+        elif remote["ok"]:
+            summary += f";公网隧道:{remote['summary']}({remote['latency_ms']}ms)"
+        else:
+            summary += f";公网隧道:异常({remote['error']})"
+        return {"kind": model.kind, "local": local, "remote": remote,
+                "ok": ok, "summary": summary}
 
     @router.post("/stop")
     def stop_all() -> dict:

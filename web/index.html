@@ -297,11 +297,12 @@ function showFatal(msg) {
 window.addEventListener("error", e => showFatal(e.message));
 window.addEventListener("unhandledrejection", e => showFatal(String(e.reason)));
 
-function toast(text) {
+function toast(text, ms) {
   const t = $("toast");
   t.textContent = text;
   t.style.display = "block";
-  setTimeout(() => t.style.display = "none", 2200);
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.style.display = "none", ms || 2200);
 }
 
 async function jget(url) {
@@ -472,7 +473,9 @@ function renderCards() {
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
       <div class="ep"><label>文档</label><input type="text" readonly value="${esc(ep.docs || "")}">
         <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="hint">${ep.via_tunnel ? "经公网隧道访问" : "仅本机访问（隧道未启用）"}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
+      <div class="hint">${ep.tunnel_pending
+        ? "⚠️ 公网地址未就绪（zrok 隧道建立后自动换成公网地址）——下面先显示本机地址"
+        : (ep.via_tunnel ? "经公网隧道访问" : "仅本机访问（隧道未启用）")}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
       <div class="actions">
         ${running
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
@@ -608,8 +611,7 @@ async function testProject(name, kind) {
   toast("测试中…");
   try {
     const d = await jpost("/api/projects/test", { name, kind });
-    if (d.ok) toast(`${kind.toUpperCase()} 正常:${d.summary}(${d.latency_ms}ms)`);
-    else toast(`${kind.toUpperCase()} 异常:${d.error}`);
+    toast(`${kind.toUpperCase()} ${d.ok ? "通过" : "有问题"} — ${d.summary}`, 8000);
   } catch (e) { toast(`测试失败: ${e.message}`); }
 }
 

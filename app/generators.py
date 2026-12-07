@@ -160,11 +160,23 @@ def project_endpoints(cfg: dict, project: dict, zrok_urls: dict | None = None) -
         urls = (zrok_urls or {}).get(project["name"], {})
         mcp_url = urls.get("mcp", "")
         rest_url = urls.get("rest", "")
+        if mcp_url or rest_url:
+            return {
+                "mcp": f"{mcp_url}/mcp" if mcp_url else "",
+                "rest": rest_url,
+                "docs": f"{rest_url}/docs" if rest_url else "",
+                "via_tunnel": True,
+                "tunnel_pending": False,
+            }
+        # tunnel enabled but share URL not resolved yet: show the local
+        # gateway entries instead of blank fields; UI hints the pending state
+        ports = project["ports"]
         return {
-            "mcp": f"{mcp_url}/mcp" if mcp_url else "",
-            "rest": rest_url,
-            "docs": f"{rest_url}/docs" if rest_url else "",
-            "via_tunnel": bool(mcp_url or rest_url),
+            "mcp": f"http://127.0.0.1:{ports['gw_mcp']}/mcp",
+            "rest": f"http://127.0.0.1:{ports['gw_rest']}",
+            "docs": f"http://127.0.0.1:{ports['gw_rest']}/docs",
+            "via_tunnel": True,
+            "tunnel_pending": True,
         }
     frp = cfg["frp"]
     public = bool(frp.get("enabled") and frp.get("server_addr"))
@@ -177,4 +189,5 @@ def project_endpoints(cfg: dict, project: dict, zrok_urls: dict | None = None) -
         "rest": f"http://{host}:{rest_port}",
         "docs": f"http://{host}:{rest_port}/docs",
         "via_tunnel": public,
+        "tunnel_pending": False,
     }

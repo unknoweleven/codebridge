@@ -58,9 +58,13 @@ def _auth_headers(api_key: str, extra: dict | None = None) -> dict:
 
 
 def probe_mcp(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict:
-    """Full MCP handshake through the gateway: initialize -> initialized ->
-    tools/list. Returns {ok, summary, ...} usable directly as an API answer."""
-    url = f"http://{host}:{port}/mcp"
+    return probe_mcp_url(f"http://{host}:{port}/mcp", api_key, timeout)
+
+
+def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
+    """Full MCP handshake: initialize -> initialized -> tools/list.
+    Works for any Streamable-HTTP MCP entry (local gateway or public tunnel).
+    Returns {ok, summary, ...} usable directly as an API answer."""
     try:
         status, hdrs, raw, ms = _request(
             "POST", url, _auth_headers(api_key),
@@ -106,8 +110,11 @@ def probe_mcp(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict
 
 
 def probe_rest(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict:
+    return probe_rest_url(f"http://{host}:{port}", api_key, timeout)
+
+
+def probe_rest_url(base: str, api_key: str, timeout: float = 10.0) -> dict:
     """Fetch /openapi.json (what REST agents consume) and check /docs renders."""
-    base = f"http://{host}:{port}"
     headers = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

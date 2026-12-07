@@ -60,6 +60,12 @@ class TestBriefing:
         assert '含 `"paths"`' in md
         assert "测 MCP / 测 REST" in md
 
+    def test_no_tunnel_tells_how_to_get_public_url(self):
+        md = build_briefing(_cfg(), _project(), ENDPOINTS)
+        assert "目前没有公网入口" in md
+        assert "zrok" in md and "account token" in md
+        assert "重新获取本须知" in md
+
     def test_no_api_key_warns_unauthenticated(self):
         md = build_briefing(_cfg(), _project(api_key=""), ENDPOINTS)
         assert "未设置 api_key" in md
