@@ -56,12 +56,24 @@ if (-not (Test-Path $RuntimePython)) {
     $env:UV_PYTHON_INSTALL_DIR = (Resolve-Path bundled).Path + "\runtime"
     & bundled\uv.exe python install 3.12
     if ($LASTEXITCODE -ne 0) { throw "uv python install failed" }
-    # uv nests the runtime in a versioned subdir (cpython-3.12.x-...); flatten it
-    $nested = Get-ChildItem bundled\runtime -Directory | Select-Object -First 1
-    if ($nested) {
-        Get-ChildItem $nested.FullName -Force | Move-Item -Destination bundled\runtime -Force
-        Remove-Item $nested.FullName -Recurse -Force
+    # uv nests the runtime (Linux: cpython-.../; Windows: cpython-...\install\).
+    # Pull python.exe's directory contents up to the runtime root - platform independent.
+    $root = (Resolve-Path bundled\runtime).Path
+    $py = Get-ChildItem bundled\runtime -Recurse -Filter "python*" |
+        Where-Object { $_.Name -in @("python.exe", "python") } | Select-Object -First 1
+    if (-not $py) { throw "uv python install produced no python executable under bundled\runtime" }
+    if ($py.DirectoryName -ne $root) {
+        Get-ChildItem $py.DirectoryName -Force | Move-Item -Destination $root -Force
+        # drop only the now-empty nesting skeleton (the versioned dir such as
+        # cpython-3.12.x-... which held bin/ or install\) - NOT other top-level dirs
+        $rel = [IO.Path]::GetRelativePath($root, $py.DirectoryName)
+        $top = $rel.Split([IO.Path]::DirectorySeparatorChar, '/') | Select-Object -First 1
+        if ($top -and $top -ne ".") { Remove-Item (Join-Path $root $top) -Recurse -Force }
     }
+    # uv leaves a cpython-* alias symlink/file at the install-dir root; it must
+    # not end up inside the zip (dangling after relocation)
+    Get-ChildItem $root -Filter "cpython-*" |
+        Where-Object { -not $_.PSIsContainer } | Remove-Item -Force
     if (-not (Test-Path $RuntimePython)) { throw "portable runtime missing: $RuntimePython" }
 }
 
