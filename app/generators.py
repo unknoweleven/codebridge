@@ -14,7 +14,7 @@ def uv_prefix() -> list[str]:
 
 def serena_command(project: dict) -> list[str]:
     ports = project["ports"]
-    return [
+    cmd = [
         *uv_prefix(),
         "--from",
         "git+https://github.com/oraios/serena",
@@ -31,6 +31,24 @@ def serena_command(project: dict) -> list[str]:
         "--project",
         project["path"],
     ]
+    for mode in (project.get("serena_mode") or "").replace("；", ",").split(","):
+        mode = mode.strip()
+        if mode:
+            cmd += ["--mode", mode]
+    timeout = project.get("serena_tool_timeout")
+    if timeout:
+        cmd += ["--tool-timeout", str(float(timeout))]
+    level = (project.get("serena_log_level") or "").strip().upper()
+    if level:
+        cmd += ["--log-level", level]
+    cmd += [
+        "--enable-web-dashboard",
+        "true" if project.get("serena_dashboard") else "false",
+        # a headless service must never pop a browser window
+        "--open-web-dashboard",
+        "false",
+    ]
+    return cmd
 
 
 def mcpo_command(project: dict) -> list[str]:

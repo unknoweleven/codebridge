@@ -153,6 +153,7 @@
     <select id="np_context"></select>
     <div class="check"><input type="checkbox" id="np_start" checked><span>添加后立即启动</span></div>
     <div class="hint" style="margin-top:8px">端口将按顺序自动分配（Serena 9121+、mcpo 8200+、网关 9201+/8123+、隧道 19201+/18123+），可在添加后修改。</div>
+    <div class="hint">更多 Serena 选项（运行模式、工具超时、只读、工具裁剪、忽略路径）：工程卡片 →「端口」→「Serena 高级配置」。</div>
     <div class="foot">
       <button class="ghost" onclick="closeModal('m_add')">取消</button>
       <button onclick="submitAdd()">添加</button>
@@ -178,6 +179,44 @@
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
+
+    <details id="pt_adv" style="margin-top:8px">
+      <summary style="cursor:pointer;font-weight:600">Serena 高级配置（模式 / 超时 / 工具裁剪 / 只读）</summary>
+      <label>运行模式（mode）— 逗号分隔，可叠加多个</label>
+      <input type="text" id="pt_mode" placeholder="留空 = Serena 默认；例如 one-shot">
+      <div class="hint">常用：one-shot = 精简引导，agent 不收初始 onboarding 长文；多个 mode 依次生效。</div>
+
+      <label>工具执行超时（秒）</label>
+      <input type="number" id="pt_tooltimeout" min="1" step="1" placeholder="留空 = Serena 默认">
+      <div class="hint">execute_shell_command 等工具单次调用的上限；agent 要跑大套件测试时调大它。</div>
+
+      <label>日志级别</label>
+      <select id="pt_loglevel">
+        <option value="">默认</option>
+        <option value="DEBUG">DEBUG</option>
+        <option value="INFO">INFO</option>
+        <option value="WARNING">WARNING</option>
+        <option value="ERROR">ERROR</option>
+        <option value="CRITICAL">CRITICAL</option>
+      </select>
+      <div class="hint">排障时选 DEBUG；写入该工程的 serena 日志（日志按钮可看）。</div>
+
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="pt_dashboard"> 启用 Serena Web 仪表盘</label>
+      <div class="hint">Serena 自带的工具调用实时面板；服务模式默认关，且永不自动弹浏览器。</div>
+
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="pt_readonly"> 只读模式（read_only）</label>
+      <div class="hint">移除所有编辑/写入/命令类工具，agent 只能看不能改 —— 把代码库分享给外部 agent 时用。实测 claude-code 下 21 → 9 个纯检索工具。仅对支持单工程模式的 context 生效（claude-code、ide、vscode 等；agent / chatgpt / codex 允许切换工程，Serena 设计上会忽略本项）。</div>
+
+      <label>排除工具（excluded_tools）— 逗号分隔工具名</label>
+      <input type="text" id="pt_excluded" placeholder="例如 replace_symbol_body,rename_symbol">
+      <div class="hint">按工程裁剪工具，可与只读叠加；工具名以日志面板里 tools/list 为准（claude-code 默认已无文件/shell 工具）。同样仅对单工程模式 context 生效。</div>
+
+      <label>忽略路径（ignored_paths）— 逗号分隔 glob</label>
+      <input type="text" id="pt_ignored" placeholder="例如 dist,node_modules,build/**">
+      <div class="hint">语义索引跳过这些目录；大仓库 / monorepo 必配，显著提速。</div>
+      <div class="hint">后三项写入工程目录的 .serena/project.yml（已有内容保留，仅更新这几项）。</div>
+    </details>
+
     <div class="hint">保存后仅重启该工程，其他工程不受影响。</div>
     <div class="foot">
       <button class="ghost" onclick="closeModal('m_ports')">取消</button>
@@ -552,6 +591,17 @@ function openPorts(name) {
   fillContextSelect($("pt_context"), p.serena_context || "claude-code");
   $("ctx_hint").textContent = "当前工具集：" + (p.serena_context || "claude-code") +
     "；更换后保存即重启该工程生效。";
+  $("pt_mode").value = p.serena_mode || "";
+  $("pt_tooltimeout").value = p.serena_tool_timeout ?? "";
+  $("pt_loglevel").value = p.serena_log_level || "";
+  $("pt_dashboard").checked = !!p.serena_dashboard;
+  $("pt_readonly").checked = !!p.serena_read_only;
+  $("pt_excluded").value = (p.serena_excluded_tools || []).join(", ");
+  $("pt_ignored").value = (p.serena_ignored_paths || []).join(", ");
+  $("pt_adv").open = !!(
+    p.serena_mode || p.serena_tool_timeout || p.serena_log_level ||
+    p.serena_dashboard || p.serena_read_only ||
+    (p.serena_excluded_tools || []).length || (p.serena_ignored_paths || []).length);
   openModal("m_ports");
 }
 
@@ -566,11 +616,22 @@ async function submitPorts() {
     remote_rest: parseInt($("pt_rrest").value),
   };
   try {
-    await jput("/api/projects", { name: project, ports, serena_context: $("pt_context").value });
+    await jput("/api/projects", {
+      name: project,
+      ports,
+      serena_context: $("pt_context").value,
+      serena_mode: $("pt_mode").value.trim(),
+      serena_tool_timeout: $("pt_tooltimeout").value ? parseFloat($("pt_tooltimeout").value) : null,
+      serena_log_level: $("pt_loglevel").value,
+      serena_dashboard: $("pt_dashboard").checked,
+      serena_read_only: $("pt_readonly").checked,
+      serena_excluded_tools: $("pt_excluded").value,
+      serena_ignored_paths: $("pt_ignored").value,
+    });
     closeModal("m_ports");
     await loadConfig();
     refreshStatus();
-    toast("端口已保存，工程重启中…");
+    toast("已保存，工程重启中…");
   } catch (e) { toast("保存失败: " + e.message); }
 }
 

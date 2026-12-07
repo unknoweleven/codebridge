@@ -14,6 +14,20 @@ CONFIG_FILE = base_dir() / "config.yaml"
 
 PROJECT_PORT_KEYS = ("serena", "mcpo_internal", "gw_mcp", "gw_rest", "remote_mcp", "remote_rest")
 DEFAULT_SERENA_CONTEXT = "claude-code"
+SERENA_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
+def serena_advanced_defaults() -> dict:
+    """Per-project Serena advanced settings (v0.6.4)."""
+    return {
+        "serena_mode": "",
+        "serena_tool_timeout": None,
+        "serena_excluded_tools": [],
+        "serena_read_only": False,
+        "serena_ignored_paths": [],
+        "serena_log_level": "",
+        "serena_dashboard": False,
+    }
 
 DEFAULTS: dict[str, Any] = {
     "projects": [],
@@ -73,6 +87,16 @@ def validate(cfg: dict) -> list[str]:
         names.add(name)
         if not (proj.get("path") or "").strip():
             errors.append(f"{name}: path is empty")
+        timeout = proj.get("serena_tool_timeout")
+        if timeout is not None and (not isinstance(timeout, (int, float)) or timeout <= 0):
+            errors.append(f"{name}: serena_tool_timeout must be a positive number (seconds)")
+        level = (proj.get("serena_log_level") or "").strip().upper()
+        if level and level not in SERENA_LOG_LEVELS:
+            errors.append(f"{name}: serena_log_level must be one of {', '.join(SERENA_LOG_LEVELS)}")
+        for list_key in ("serena_excluded_tools", "serena_ignored_paths"):
+            value = proj.get(list_key)
+            if value is not None and not isinstance(value, list):
+                errors.append(f"{name}: {list_key} must be a list")
         for key, value in (proj.get("ports") or {}).items():
             if not value:
                 continue
@@ -117,6 +141,7 @@ def _migrate(data: dict) -> dict:
                 "enabled": True,
                 "api_key": legacy_api_key if i == 0 else "",
                 "serena_context": DEFAULT_SERENA_CONTEXT,
+                **serena_advanced_defaults(),
                 "ports": auto_ports(i, overrides, data["frp"]),
             })
         data["projects"] = new_projects
@@ -127,6 +152,8 @@ def _migrate(data: dict) -> dict:
             proj.setdefault("api_key", "")
             if not proj.get("serena_context"):
                 proj["serena_context"] = DEFAULT_SERENA_CONTEXT
+            for key, default in serena_advanced_defaults().items():
+                proj.setdefault(key, default)
             merged_ports = auto_ports(i, proj.get("ports"), data["frp"])
             for key in PROJECT_PORT_KEYS:
                 if proj.get("ports", {}).get(key):

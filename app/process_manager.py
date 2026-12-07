@@ -17,6 +17,7 @@ from typing import Optional
 from . import generators, paths
 from .config_store import slugify
 from .gateway import Gateway
+from .serena_yml import sync_serena_project_config
 from .tunnel import parse_share_url
 
 LOG_LINES = 500
@@ -203,10 +204,35 @@ class ProcessManager:
                     log_file=log_dir / f"{slug}--{comp}.log",
                 )
 
-        self._procs[f"{name}:serena"].start()
+        serena_proc = self._procs[f"{name}:serena"]
+        serena_proc.start()
         ready_serena = wait_http_ready(
             f"http://127.0.0.1:{ports['serena']}/mcp", timeout=30
         )
+        # Serena advanced settings (excluded_tools / read_only / ignored_paths)
+        # live in <project>/.serena/project.yml. Serena autogenerates that file
+        # (with correct language detection) on first activation; a hand-made
+        # minimal file would be rejected and overwritten. So: let Serena start,
+        # merge our keys into the generated file, and restart Serena once if
+        # anything changed. On subsequent starts the file already matches and
+        # no restart is needed.
+        if ready_serena:
+            try:
+                result = sync_serena_project_config(project)
+                serena_proc.log(f"[codebridge] {result}")
+                if result.startswith("serena project.yml: updated"):
+                    serena_proc.log("[codebridge] restarting serena to apply project.yml")
+                    serena_proc.stop()
+                    # re-sync after the old process is fully gone: guards
+                    # against any write-back during serena's shutdown window
+                    result2 = sync_serena_project_config(project)
+                    serena_proc.log(f"[codebridge] {result2}")
+                    serena_proc.start()
+                    ready_serena = wait_http_ready(
+                        f"http://127.0.0.1:{ports['serena']}/mcp", timeout=60
+                    )
+            except OSError as exc:
+                serena_proc.log(f"[codebridge] serena project.yml sync failed: {exc}")
         self._procs[f"{name}:mcpo"].start()
         ready_mcpo = wait_http_ready(
             f"http://127.0.0.1:{ports['mcpo_internal']}/docs", timeout=60

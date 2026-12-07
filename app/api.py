@@ -28,6 +28,13 @@ class AddProjectModel(BaseModel):
     enabled: bool = True
     api_key: str = ""
     serena_context: str = ""
+    serena_mode: str = ""
+    serena_tool_timeout: float | None = None
+    serena_excluded_tools: list[str] | str = ""
+    serena_read_only: bool = False
+    serena_ignored_paths: list[str] | str = ""
+    serena_log_level: str = ""
+    serena_dashboard: bool = False
     start: bool = True
     ports: dict | None = None
 
@@ -38,7 +45,23 @@ class UpdateProjectModel(BaseModel):
     enabled: bool | None = None
     api_key: str | None = None
     serena_context: str | None = None
+    serena_mode: str | None = None
+    serena_tool_timeout: float | None = None
+    serena_excluded_tools: list[str] | str | None = None
+    serena_read_only: bool | None = None
+    serena_ignored_paths: list[str] | str | None = None
+    serena_log_level: str | None = None
+    serena_dashboard: bool | None = None
     ports: dict | None = None
+
+
+def _str_or_list(value) -> list[str]:
+    """Accept 'a,b' or ['a','b']; return a clean list."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [part.strip() for part in value.replace("\uff1b", ",").split(",") if part.strip()]
+    return [str(part).strip() for part in value if str(part).strip()]
 
 
 def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
@@ -53,6 +76,13 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "enabled": p.get("enabled", True),
                 "api_key": p.get("api_key", ""),
                 "serena_context": p.get("serena_context", ""),
+                "serena_mode": p.get("serena_mode", ""),
+                "serena_tool_timeout": p.get("serena_tool_timeout"),
+                "serena_excluded_tools": p.get("serena_excluded_tools", []),
+                "serena_read_only": p.get("serena_read_only", False),
+                "serena_ignored_paths": p.get("serena_ignored_paths", []),
+                "serena_log_level": p.get("serena_log_level", ""),
+                "serena_dashboard": p.get("serena_dashboard", False),
                 "ports": p["ports"],
                 "endpoints": generators.project_endpoints(
                     cfg, p, zrok_urls=manager.zrok_public_urls()),
@@ -99,6 +129,13 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             "enabled": model.enabled,
             "api_key": model.api_key,
             "serena_context": model.serena_context.strip() or "claude-code",
+            "serena_mode": (model.serena_mode or "").strip(),
+            "serena_tool_timeout": model.serena_tool_timeout,
+            "serena_excluded_tools": _str_or_list(model.serena_excluded_tools),
+            "serena_read_only": model.serena_read_only,
+            "serena_ignored_paths": _str_or_list(model.serena_ignored_paths),
+            "serena_log_level": (model.serena_log_level or "").strip().upper(),
+            "serena_dashboard": model.serena_dashboard,
             "ports": auto_ports(index=len(old["projects"]), overrides=model.ports, frp=old["frp"]),
         }
         new = store.save({**old, "projects": old["projects"] + [project]})
@@ -125,6 +162,20 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             target["api_key"] = model.api_key
         if model.serena_context is not None:
             target["serena_context"] = model.serena_context.strip() or "claude-code"
+        if model.serena_mode is not None:
+            target["serena_mode"] = model.serena_mode.strip()
+        if model.serena_tool_timeout is not None:
+            target["serena_tool_timeout"] = model.serena_tool_timeout
+        if model.serena_excluded_tools is not None:
+            target["serena_excluded_tools"] = _str_or_list(model.serena_excluded_tools)
+        if model.serena_read_only is not None:
+            target["serena_read_only"] = model.serena_read_only
+        if model.serena_ignored_paths is not None:
+            target["serena_ignored_paths"] = _str_or_list(model.serena_ignored_paths)
+        if model.serena_log_level is not None:
+            target["serena_log_level"] = model.serena_log_level.strip().upper()
+        if model.serena_dashboard is not None:
+            target["serena_dashboard"] = model.serena_dashboard
         if model.ports:
             target["ports"] = {**target["ports"], **model.ports}
         new = store.save(old)

@@ -193,6 +193,41 @@ class TestParseShareUrl:
         assert parse_share_url("[ERROR] environment not enabled") == ""
 
 
+class TestSerenaAdvanced:
+    def test_defaults_add_no_extra_flags(self):
+        project = make_cfg(projects=1)["projects"][0]
+        cmd = generators.serena_command(project)
+        assert "--mode" not in cmd
+        assert "--tool-timeout" not in cmd
+        assert "--log-level" not in cmd
+        # headless service: dashboard off, browser never auto-opened
+        assert cmd[cmd.index("--enable-web-dashboard") + 1] == "false"
+        assert cmd[cmd.index("--open-web-dashboard") + 1] == "false"
+
+    def test_mode_multiple(self):
+        project = make_cfg(projects=1)["projects"][0]
+        project["serena_mode"] = "one-shot, editing"
+        cmd = generators.serena_command(project)
+        assert cmd.count("--mode") == 2
+        assert cmd[cmd.index("--mode") + 1] == "one-shot"
+        assert cmd[cmd.index("--mode", cmd.index("--mode") + 1) + 1] == "editing"
+
+    def test_tool_timeout_and_log_level(self):
+        project = make_cfg(projects=1)["projects"][0]
+        project["serena_tool_timeout"] = 300
+        project["serena_log_level"] = "debug"
+        cmd = generators.serena_command(project)
+        assert cmd[cmd.index("--tool-timeout") + 1] == "300.0"
+        assert cmd[cmd.index("--log-level") + 1] == "DEBUG"
+
+    def test_dashboard_enabled(self):
+        project = make_cfg(projects=1)["projects"][0]
+        project["serena_dashboard"] = True
+        cmd = generators.serena_command(project)
+        assert cmd[cmd.index("--enable-web-dashboard") + 1] == "true"
+        assert cmd[cmd.index("--open-web-dashboard") + 1] == "false"
+
+
 class TestSerenaContext:
     def test_default_context_is_claude_code(self):
         cfg = make_cfg(projects=1)

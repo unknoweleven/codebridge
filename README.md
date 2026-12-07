@@ -77,6 +77,12 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
   `claude-code`(默认,agent 自带文件/终端能力,Serena 只出 21 个语义工具)或
   `agent`(纯 HTTP agent 无本地工具,Serena 提供文件/终端/语义全套 28 个),以及其余
   官方 context;更换后仅重启该工程生效
+- **Serena 高级配置(每工程)**:工程卡片 →「端口」→「Serena 高级配置」可设置——运行模式(mode,可叠加,如 one-shot)、
+  工具执行超时(跑大套件测试时调大)、日志级别、Web 仪表盘开关、**只读模式**(read_only,移除全部编辑/写入/命令类
+  工具,实测 claude-code 下 21 → 9 个纯检索工具)、**排除工具**(excluded_tools,按工程裁剪)、**忽略路径**
+  (ignored_paths,大仓库/monorepo 必配)。后三项写入工程目录 `.serena/project.yml`(已有内容保留),首次保存会
+  自动重启该工程一次使其生效;只读/排除工具仅对单工程模式 context(claude-code、ide、vscode 等)生效——
+  `agent`/`chatgpt`/`codex` 允许切换工程,Serena 设计上忽略项目级工具裁剪
 - **安全**:界面 HTTP Basic Auth(可选)、每工程独立 api_key(MCP/REST 双入口校验)、IP 拉黑
 - **托盘常驻**:关闭窗口不退出,托盘 Show/Quit 管理
 
@@ -94,7 +100,7 @@ python -m app.main --headless # 无界面,浏览器访问 http://127.0.0.1:8300
 ## 测试
 
 ```bash
-python -m pytest tests -q                       # 79 项单测(配置/生成器/隧道 provider/share URL 解析/网关鉴权与 XFF/API)
+python -m pytest tests -q                       # 94 项单测(配置/生成器/隧道 provider/share URL 解析/网关鉴权与 XFF/API/Serena 高级配置)
 python tests/e2e_multi_project.py               # 双工程真机 E2E(含模拟隧道 Host 的完整 MCP 握手)
 FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E2E(全程回环,含 PROXY v2 真实 IP)
 ZROK_TOKEN=<zrok账户token> python tests/e2e_zrok.py # 真实 zrok SaaS 公网 E2E(公网 URL MCP 握手 + Bearer + XFF;需 zrok2 在 PATH 或 ZROK_DIR)
