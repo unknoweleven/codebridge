@@ -478,6 +478,8 @@ function renderCards() {
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
           : `<button class="small" onclick="startProject('${esc(p.name)}')">启动</button>`}
         <button class="small ghost" onclick="openBriefing('${esc(p.name)}')">Agent 须知</button>
+        <button class="small ghost" onclick="testProject('${esc(p.name)}','mcp')">测 MCP</button>
+        <button class="small ghost" onclick="testProject('${esc(p.name)}','rest')">测 REST</button>
         <button class="small ghost" onclick="openLogs('${esc(p.name)}')">日志</button>
         <button class="small ghost" onclick="openPorts('${esc(p.name)}')">端口</button>
         <button class="small ghost danger" onclick="deleteProject('${esc(p.name)}')">删除</button>
@@ -600,6 +602,15 @@ async function stopProject(name) {
   try { await jpost("/api/projects/stop", { name }); toast(`${name} 已停止`); }
   catch (e) { toast(`停止失败: ${e.message}`); }
   refreshStatus();
+}
+
+async function testProject(name, kind) {
+  toast("测试中…");
+  try {
+    const d = await jpost("/api/projects/test", { name, kind });
+    if (d.ok) toast(`${kind.toUpperCase()} 正常:${d.summary}(${d.latency_ms}ms)`);
+    else toast(`${kind.toUpperCase()} 异常:${d.error}`);
+  } catch (e) { toast(`测试失败: ${e.message}`); }
 }
 
 async function deleteProject(name) {

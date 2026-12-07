@@ -44,7 +44,9 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 ## 功能
 
 - **工程卡片界面**:每工程一张卡片,状态灯(Serena/mcpo/网关)、就绪徽章、
-  MCP/REST/文档三个接入地址一键复制;添加/删除/启停/改端口/看日志
+  MCP/REST/文档三个接入地址一键复制;添加/删除/启停/改端口/看日志;
+  「测 MCP / 测 REST」按钮做真实探测(MCP 完整握手并数工具、REST 拉 openapi.json 并查文档页),
+  Agent 须知里写了同样的自测命令与预期结果,agent 可自行验证入口可用
 - **HTTP 反代网关**:访问网关按 HTTP 语义转发(重写 Host、逐请求鉴权),远程 MCP
   客户端经隧道直达 Serena 不再被 DNS-rebinding 防护拒绝(v0.4.x 的 421 已修复)
 - **双入口统一鉴权**:设置 api_key 后 MCP 与 REST 入口都要求

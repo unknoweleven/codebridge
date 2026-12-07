@@ -159,6 +159,36 @@ class TestProjectCrud:
         assert client.post("/api/projects/stop",
                            json={"name": "nope"}).status_code == 404
 
+    def test_project_probe_endpoints(self, client, monkeypatch):
+        client.post("/api/projects", json=sample_body("a"))
+        seen = {}
+
+        def fake_mcp(host, port, key, timeout=10.0):
+            seen["mcp"] = (host, port, key)
+            return {"ok": True, "kind": "mcp", "summary": "握手 OK", "latency_ms": 5}
+
+        def fake_rest(host, port, key, timeout=10.0):
+            seen["rest"] = (host, port, key)
+            return {"ok": False, "kind": "rest", "error": "HTTP 401"}
+
+        import app.probe as probe_mod
+        monkeypatch.setattr(probe_mod, "probe_mcp", fake_mcp)
+        monkeypatch.setattr(probe_mod, "probe_rest", fake_rest)
+        ports = client.get("/api/config").json()["config"]["projects"][0]["ports"]
+
+        r = client.post("/api/projects/test", json={"name": "a", "kind": "mcp"})
+        assert r.status_code == 200 and r.json()["ok"] is True
+        assert seen["mcp"] == ("127.0.0.1", ports["gw_mcp"], "k1")
+
+        r = client.post("/api/projects/test", json={"name": "a", "kind": "rest"})
+        assert r.status_code == 200 and r.json()["ok"] is False
+        assert seen["rest"] == ("127.0.0.1", ports["gw_rest"], "k1")
+
+        assert client.post("/api/projects/test",
+                           json={"name": "nope", "kind": "mcp"}).status_code == 404
+        assert client.post("/api/projects/test",
+                           json={"name": "a", "kind": "bogus"}).status_code == 400
+
     def test_stop_one_project_other_survives(self, client):
         client.post("/api/projects", json=sample_body("a", start=True))
         client.post("/api/projects", json=sample_body("b", start=True))

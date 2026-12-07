@@ -1,0 +1,140 @@
+"""Live self-probe for a project's public-facing gateway entries.
+
+Used by the UI "测 MCP / 测 REST" buttons; the agent briefing documents the
+same requests as self-tests. A green probe means an agent can actually work
+against the entry: gateway up, upstream (serena/mcpo) answering, and the
+api_key accepted.
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+
+INITIALIZE_BODY = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+               "clientInfo": {"name": "codebridge-probe", "version": "0"}},
+}
+INITIALIZED_NOTIF = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+TOOLS_LIST_BODY = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+
+
+def _parse_rpc(raw: bytes):
+    """Parse a JSON-RPC message from a plain-JSON or an SSE body."""
+    text = raw.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    for line in text.splitlines():          # text/event-stream: "data: {...}"
+        line = line.strip()
+        if line.startswith("data:"):
+            try:
+                return json.loads(line[5:].strip())
+            except ValueError:
+                continue
+    return None
+
+
+def _request(method: str, url: str, headers: dict, body: bytes | None = None,
+             timeout: float = 10.0):
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    t0 = time.monotonic()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ms = (time.monotonic() - t0) * 1000
+        return resp.status, resp.headers, resp.read(), ms
+
+
+def _auth_headers(api_key: str, extra: dict | None = None) -> dict:
+    h = {"Content-Type": "application/json",
+         "Accept": "application/json, text/event-stream"}
+    if api_key:
+        h["Authorization"] = f"Bearer {api_key}"
+    if extra:
+        h.update(extra)
+    return h
+
+
+def probe_mcp(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict:
+    """Full MCP handshake through the gateway: initialize -> initialized ->
+    tools/list. Returns {ok, summary, ...} usable directly as an API answer."""
+    url = f"http://{host}:{port}/mcp"
+    try:
+        status, hdrs, raw, ms = _request(
+            "POST", url, _auth_headers(api_key),
+            json.dumps(INITIALIZE_BODY).encode(), timeout)
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "kind": "mcp", "status": e.code,
+                "error": f"HTTP {e.code}(握手被拒,检查 api_key)"}
+    except Exception as e:
+        return {"ok": False, "kind": "mcp", "status": 0,
+                "error": f"连不上: {e}"}
+    if status != 200:
+        return {"ok": False, "kind": "mcp", "status": status,
+                "error": f"HTTP {status}"}
+    msg = _parse_rpc(raw)
+    if not isinstance(msg, dict) or "result" not in msg:
+        return {"ok": False, "kind": "mcp", "status": status,
+                "error": "握手响应里没有 JSON-RPC result"}
+    server = (msg.get("result") or {}).get("serverInfo") or {}
+    session = hdrs.get("mcp-session-id") or ""
+    tools = None
+    try:
+        follow = _auth_headers(api_key, {
+            "mcp-protocol-version": "2024-11-05",
+            **({"mcp-session-id": session} if session else {})})
+        _request("POST", url, follow,
+                 json.dumps(INITIALIZED_NOTIF).encode(), timeout)
+        _, _, raw2, _ = _request(
+            "POST", url, follow, json.dumps(TOOLS_LIST_BODY).encode(), timeout)
+        msg2 = _parse_rpc(raw2)
+        if isinstance(msg2, dict):
+            tl = (msg2.get("result") or {}).get("tools")
+            if isinstance(tl, list):
+                tools = len(tl)
+    except Exception:
+        tools = None  # handshake already proved the entry works
+    summary = "握手 OK,server=" + str(server.get("name") or "?")
+    if server.get("version"):
+        summary += f" {server['version']}"
+    if tools is not None:
+        summary += f",{tools} 个工具"
+    return {"ok": True, "kind": "mcp", "status": status, "server": server,
+            "tools": tools, "latency_ms": round(ms), "summary": summary}
+
+
+def probe_rest(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict:
+    """Fetch /openapi.json (what REST agents consume) and check /docs renders."""
+    base = f"http://{host}:{port}"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        status, _, raw, ms = _request(
+            "GET", f"{base}/openapi.json", headers, None, timeout)
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "kind": "rest", "status": e.code,
+                "error": f"HTTP {e.code}(检查 api_key)"}
+    except Exception as e:
+        return {"ok": False, "kind": "rest", "status": 0, "error": f"连不上: {e}"}
+    if status != 200:
+        return {"ok": False, "kind": "rest", "status": status,
+                "error": f"HTTP {status}"}
+    try:
+        paths = list((json.loads(raw) or {}).get("paths") or {})
+    except ValueError:
+        return {"ok": False, "kind": "rest", "status": status,
+                "error": "openapi.json 不是有效的 JSON"}
+    docs_ok = False
+    try:
+        dstatus, _, _, _ = _request(
+            "GET", f"{base}/docs", headers, None, timeout)
+        docs_ok = dstatus == 200
+    except Exception:
+        docs_ok = False
+    summary = f"openapi.json OK,{len(paths)} 个 REST 路径,文档页"
+    summary += " OK" if docs_ok else " 不可达(不影响 API 调用)"
+    return {"ok": True, "kind": "rest", "status": status, "paths": len(paths),
+            "docs_ok": docs_ok, "latency_ms": round(ms), "summary": summary}

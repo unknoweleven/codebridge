@@ -11,6 +11,7 @@ from .config_store import ConfigStore
 from .diagnostics import collect as collect_diagnostics
 from .gateway import clear_access_log, query_access
 from .process_manager import ProcessManager
+from . import probe as probe_mod
 from .tunnel import frpc_status
 from .version import __version__
 
@@ -21,6 +22,11 @@ class ConfigModel(BaseModel):
 
 class NameModel(BaseModel):
     name: str
+
+
+class TestModel(BaseModel):
+    name: str
+    kind: str  # "mcp" | "rest"
 
 
 class AddProjectModel(BaseModel):
@@ -221,6 +227,20 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             raise HTTPException(400, "no projects configured")
         manager.start_all(cfg)
         return {"status": manager.status()}
+
+    @router.post("/projects/test")
+    def test_project(model: TestModel) -> dict:
+        cfg = store.load()
+        project = next((p for p in cfg["projects"] if p["name"] == model.name), None)
+        if project is None:
+            raise HTTPException(404, f"project not found: {model.name}")
+        if model.kind not in ("mcp", "rest"):
+            raise HTTPException(400, "kind must be 'mcp' or 'rest'")
+        ports = project["ports"]
+        key = project.get("api_key", "")
+        if model.kind == "mcp":
+            return probe_mod.probe_mcp("127.0.0.1", ports["gw_mcp"], key)
+        return probe_mod.probe_rest("127.0.0.1", ports["gw_rest"], key)
 
     @router.post("/stop")
     def stop_all() -> dict:

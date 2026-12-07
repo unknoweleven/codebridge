@@ -95,13 +95,26 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
         add("")
         mcp_url = endpoints.get("mcp") or ""
         if mcp_url:
-            add("自测可用(复制整行执行,MCP 握手成功说明钥匙与地址都对):")
+            add("自测可用(复制整行执行;开始干活前先跑一遍确认钥匙与地址都对):")
             body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
             add("```")
             add(f"curl -X POST {mcp_url} -H 'Content-Type: application/json' "
                 "-H 'Accept: application/json, text/event-stream' "
                 f"-H 'Authorization: Bearer {api_key}' -d '{body}'")
             add("```")
+            add('预期:HTTP 200,返回体里含 `"result"`(serverInfo 能看到 serena)。'
+                "拿到它之后再发 `tools/list`(带上响应头里的 mcp-session-id)列出你的工具。")
+        rest_url = endpoints.get("rest") or ""
+        if rest_url:
+            add("")
+            add("REST 自测(只能 HTTP 的 agent 用这个):")
+            add("```")
+            add(f"curl -s -H 'Authorization: Bearer {api_key}' {rest_url}/openapi.json")
+            add("```")
+            add('预期:返回 JSON,含 `"paths"`;浏览器打开 '
+                f'{endpoints.get("docs") or rest_url + "/docs"} 能看到 API 文档页。')
+        add("")
+        add("验证不便时,CodeBridge 界面卡片上的「测 MCP / 测 REST」按钮跑的就是同样的探测。")
     else:
         add("")
         add("⚠️ 本工程未设置 api_key:任何能连到这些入口的 agent 都可以访问。")

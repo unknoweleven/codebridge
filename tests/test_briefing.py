@@ -53,6 +53,12 @@ class TestBriefing:
         assert '"method":"initialize"' in md
         # plaintext-secret warning
         assert "明文密钥" in md
+        # self-test section: expected outcomes + REST probe + UI buttons hint
+        assert '含 `"result"`' in md
+        assert "mcp-session-id" in md
+        assert "openapi.json" in md
+        assert '含 `"paths"`' in md
+        assert "测 MCP / 测 REST" in md
 
     def test_no_api_key_warns_unauthenticated(self):
         md = build_briefing(_cfg(), _project(api_key=""), ENDPOINTS)
