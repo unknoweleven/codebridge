@@ -573,14 +573,22 @@ class ProcessManager:
             entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
             entry["gateway"] = entry.get("gateway", False) or gw.running
         for name, entry in projects.items():
-            entry["ready"] = self._ready.get(name, {})
+            ready = self._ready.get(name, {})
+            entry["ready"] = ready
+            # lights must reflect ACTUAL usability (HTTP probe confirmed),
+            # not merely "the process is alive" — a crashing/restarting
+            # serena shows a green process dot but serves nothing
+            entry["serena_ok"] = bool(ready.get("serena"))
+            entry["mcpo_ok"] = bool(ready.get("mcpo"))
         # failed starts leave no procs behind; without this the error would
         # be invisible (and the v0.6.13 "no entry = stopped" reset would
         # wipe it) — surface it as an all-off entry with ready.error
         for name, ready in self._ready.items():
             if name not in projects:
                 projects[name] = {"serena": False, "mcpo": False,
-                                  "gateway": False, "ready": ready}
+                                  "gateway": False, "ready": ready,
+                                  "serena_ok": bool(ready.get("serena")),
+                                  "mcpo_ok": bool(ready.get("mcpo"))}
         zrok_running = [
             k for k in self._zrok_keys
             if self._procs.get(k) and self._procs[k].is_running()

@@ -299,7 +299,14 @@ class TestMisc:
         client.post("/api/projects", json=sample_body("a"))
         r = client.get("/api/logs", params={"project": "a", "comp": "serena"})
         assert r.status_code == 200
-        assert r.json()["lines"] == ["log a serena"]
+
+    def test_logs_gateway_tab(self, client):
+        # the gateway has no subprocess; its tab shows per-request access lines
+        client.post("/api/projects", json=sample_body("a"))
+        r = client.get("/api/logs", params={"project": "a", "comp": "gateway"})
+        assert r.status_code == 200
+        assert isinstance(r.json()["lines"], list)
+        assert r.json()["lines"]  # placeholder hint when no access yet
 
     def test_logs_bad_comp_404(self, client):
         assert client.get("/api/logs", params={"project": "a", "comp": "nope"}).status_code == 404

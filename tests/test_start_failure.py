@@ -62,3 +62,7 @@ def test_start_success_clears_previous_error(monkeypatch, tmp_path):
     result = mgr.start_project(make_cfg(), project)
     assert result == {"serena": True, "mcpo": True}
     assert "error" not in result
+    # lights are driven by OK flags (actual HTTP readiness), not liveness
+    st = mgr.status()
+    entry = st["projects"]["p1"]
+    assert entry["serena_ok"] is True and entry["mcpo_ok"] is True

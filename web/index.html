@@ -481,8 +481,8 @@ function renderCards() {
       <h3>${esc(p.name)}${readyBadge}${p.enabled ? "" : '<span class="badge warn">已停用</span>'}</h3>
       <div class="path">${esc(p.path)}</div>
       <div class="lights">
-        <span class="svc"><span class="dot ${st.serena ? "on" : "off"}"></span>Serena</span>
-        <span class="svc"><span class="dot ${st.mcpo ? "on" : "off"}"></span>mcpo</span>
+        <span class="svc"><span class="dot ${st.serena_ok ? "on" : "off"}"></span>Serena</span>
+        <span class="svc"><span class="dot ${st.mcpo_ok ? "on" : "off"}"></span>mcpo</span>
         <span class="svc"><span class="dot ${st.gateway ? "on" : "off"}"></span>网关</span>
       </div>
       <div class="ep"><label>MCP</label><input type="text" readonly value="${esc(ep.mcp || "")}">
@@ -545,7 +545,8 @@ async function refreshStatus() {
             ready: (s.ready && Object.keys(s.ready).length)
               ? s.ready : (p.status && p.status.ready || {}),
           }
-        : { serena: false, mcpo: false, gateway: false, ready: {} };
+        : { serena: false, mcpo: false, gateway: false,
+            serena_ok: false, mcpo_ok: false, ready: {} };
     }
     renderCards();
   } catch (e) { /* transient */ }
@@ -746,7 +747,10 @@ function fallbackCopy(text, done) {
 }
 
 function openLogs(name) {
-  currentLogs = { project: name, comps: ["serena", "mcpo", "zrok_mcp", "zrok_rest"], comp: "serena" };
+  const comps = ["serena", "mcpo", "gateway"];
+  if (CFG && CFG.config && CFG.config.zrok && CFG.config.zrok.enabled)
+    comps.push("zrok_mcp", "zrok_rest");
+  currentLogs = { project: name, comps, comp: "serena" };
   $("lg_name").textContent = name;
   $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
     `<button class="small ghost" data-comp="${c}" onclick="switchLog('${c}')">${c}</button>`).join("");
@@ -761,7 +765,10 @@ async function switchLog(comp) {
     b.style.borderColor = b.dataset.comp === comp ? "var(--accent)" : "var(--line)");
   try {
     const res = await jget(`/api/logs?project=${encodeURIComponent(currentLogs.project)}&comp=${comp}`);
-    $("lg_body").textContent = res.lines.length ? res.lines.join("\n") : "（暂无日志）";
+    $("lg_body").textContent = res.lines.length ? res.lines.join("\n")
+      : (comp.startsWith("zrok")
+        ? "（暂无日志 —— zrok 只在隧道启用且工程开启时才有输出；分享建立后这里会出现公网 URL）"
+        : "（暂无日志）");
     $("lg_body").scrollTop = $("lg_body").scrollHeight;
   } catch (e) { $("lg_body").textContent = "加载失败: " + e.message; }
 }

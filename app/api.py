@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -302,8 +304,21 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.get("/logs")
     def logs(project: str, comp: str) -> dict:
-        if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest"):
+        if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest",
+                        "gateway"):
             raise HTTPException(404, "unknown component")
+        if comp == "gateway":
+            acc = query_access(limit=200, project=project)
+            lines = []
+            for row in acc.get("rows", []):
+                ts, ip, _proj, req, status, _bi, _bo, dur, blocked = row[:9]
+                when = time.strftime("%m-%d %H:%M:%S", time.localtime(ts))
+                lines.append(f"{when}  {ip:<15}  {req}  ->  {status}  "
+                             f"{dur}ms" + ("  [BLOCKED]" if blocked else ""))
+            if not lines:
+                lines = ["（暂无访问记录 —— 网关每收到一个请求就记一行；"
+                         "也可在「访问记录」里看完整表格）"]
+            return {"project": project, "comp": comp, "lines": lines}
         return {"project": project, "comp": comp, "lines": manager.logs(project, comp)}
 
     @router.get("/check")
