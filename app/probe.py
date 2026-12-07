@@ -11,6 +11,17 @@ import json
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
+
+# zrok's free-account anti-phishing interstitial intercepts the first visit to
+# a public share; non-browser API clients bypass it with this request header
+ZROK_PUBLIC_SUFFIX = ".shares.zrok.io"
+
+
+def is_zrok_public(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return host.endswith(ZROK_PUBLIC_SUFFIX)
+
 
 INITIALIZE_BODY = {
     "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -47,11 +58,13 @@ def _request(method: str, url: str, headers: dict, body: bytes | None = None,
         return resp.status, resp.headers, resp.read(), ms
 
 
-def _auth_headers(api_key: str, extra: dict | None = None) -> dict:
+def _auth_headers(api_key: str, extra: dict | None = None, url: str = "") -> dict:
     h = {"Content-Type": "application/json",
          "Accept": "application/json, text/event-stream"}
     if api_key:
         h["Authorization"] = f"Bearer {api_key}"
+    if url and is_zrok_public(url):
+        h["skip_zrok_interstitial"] = "1"
     if extra:
         h.update(extra)
     return h
@@ -67,7 +80,7 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
     Returns {ok, summary, ...} usable directly as an API answer."""
     try:
         status, hdrs, raw, ms = _request(
-            "POST", url, _auth_headers(api_key),
+            "POST", url, _auth_headers(api_key, url=url),
             json.dumps(INITIALIZE_BODY).encode(), timeout)
     except urllib.error.HTTPError as e:
         return {"ok": False, "kind": "mcp", "status": e.code,
@@ -86,7 +99,7 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
     session = hdrs.get("mcp-session-id") or ""
     tools = None
     try:
-        follow = _auth_headers(api_key, {
+        follow = _auth_headers(api_key, url=url, extra={
             "mcp-protocol-version": "2024-11-05",
             **({"mcp-session-id": session} if session else {})})
         _request("POST", url, follow,
@@ -115,9 +128,8 @@ def probe_rest(host: str, port: int, api_key: str, timeout: float = 10.0) -> dic
 
 def probe_rest_url(base: str, api_key: str, timeout: float = 10.0) -> dict:
     """Fetch /openapi.json (what REST agents consume) and check /docs renders."""
-    headers = {"Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    headers = _auth_headers(api_key, url=base)
+    headers["Accept"] = "application/json"
     try:
         status, _, raw, ms = _request(
             "GET", f"{base}/openapi.json", headers, None, timeout)

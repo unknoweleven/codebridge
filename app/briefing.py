@@ -7,6 +7,7 @@ like, the sandbox facts of Serena's shell, and the recommended workflow.
 from __future__ import annotations
 
 from .generators import tunnel_provider
+from .probe import is_zrok_public
 
 # expected exposed-tool counts, measured on real Serena (v2.1.x)
 CONTEXT_TOOL_COUNTS = {"claude-code": 21, "agent": 28}
@@ -82,6 +83,11 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
     add("局域网设备访问本机入口时,把 `127.0.0.1` 换成本机的局域网 IP。")
     add("REST 入口由 mcpo 自动生成,浏览器打开 `/docs` 可看全部 API。")
     add("推荐:能连 MCP 的 agent 用 MCP 入口;只能 HTTP 的 agent 用 REST 入口。")
+    if tunnel_provider(cfg) == "zrok" and endpoints.get("via_tunnel"):
+        add("")
+        add("**zrok 公网入口必读**:zrok 免费账户的公网分享首次被访问时可能弹出防钓鱼确认页。"
+            "浏览器访问的话点一次确认即可;程序化访问(agent/curl)只要带上请求头 "
+            "`skip_zrok_interstitial: 1` 就会直接放行,不会遇到确认页。")
     if tunnel_provider(cfg) is None:
         add("")
         add("ℹ️ 目前没有公网入口:上面的地址只有本机和同一局域网里的设备能连。"
@@ -104,9 +110,12 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
             add("自测可用(复制整行执行;开始干活前先跑一遍确认钥匙与地址都对):")
             body = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'
             add("```")
+            interstitial = ("-H 'skip_zrok_interstitial: 1' "
+                            if tunnel_provider(cfg) == "zrok" and is_zrok_public(mcp_url)
+                            else "")
             add(f"curl -X POST {mcp_url} -H 'Content-Type: application/json' "
                 "-H 'Accept: application/json, text/event-stream' "
-                f"-H 'Authorization: Bearer {api_key}' -d '{body}'")
+                f"{interstitial}-H 'Authorization: Bearer {api_key}' -d '{body}'")
             add("```")
             add('预期:HTTP 200,返回体里含 `"result"`(serverInfo 能看到 serena)。'
                 "拿到它之后再发 `tools/list`(带上响应头里的 mcp-session-id)列出你的工具。")
@@ -115,7 +124,10 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
             add("")
             add("REST 自测(只能 HTTP 的 agent 用这个):")
             add("```")
-            add(f"curl -s -H 'Authorization: Bearer {api_key}' {rest_url}/openapi.json")
+            interstitial = ("-H 'skip_zrok_interstitial: 1' "
+                            if tunnel_provider(cfg) == "zrok" and is_zrok_public(rest_url)
+                            else "")
+            add(f"curl -s {interstitial}-H 'Authorization: Bearer {api_key}' {rest_url}/openapi.json")
             add("```")
             add('预期:返回 JSON,含 `"paths"`;浏览器打开 '
                 f'{endpoints.get("docs") or rest_url + "/docs"} 能看到 API 文档页。')

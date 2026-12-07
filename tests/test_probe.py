@@ -153,3 +153,16 @@ class TestProbeRest:
     def test_dead_port_reports_connection_error(self):
         r = probe_rest("127.0.0.1", 1, "")
         assert r["ok"] is False and "连不上" in r["error"]
+
+
+class TestZrokInterstitialHeader:
+    def test_zrok_public_urls_get_bypass_header(self):
+        from app.probe import _auth_headers, is_zrok_public
+        assert is_zrok_public("https://abc.shares.zrok.io/mcp") is True
+        assert is_zrok_public("http://127.0.0.1:9201/mcp") is False
+        h = _auth_headers("k", url="https://abc.shares.zrok.io/mcp")
+        assert h["skip_zrok_interstitial"] == "1"
+        assert h["Authorization"] == "Bearer k"
+        # local entries must not carry it
+        h2 = _auth_headers("k", url="http://127.0.0.1:9201/mcp")
+        assert "skip_zrok_interstitial" not in h2

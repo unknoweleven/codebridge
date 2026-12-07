@@ -86,6 +86,22 @@ class TestBriefing:
         assert md.index("zrok 隧道") < md.index("MCP 直连")
         assert "127.0.0.1:9201/mcp" in md
 
+    def test_zrok_public_entries_document_interstitial_header(self):
+        # zrok's free-account anti-phishing page must be documented AND the
+        # self-test curls must carry the bypass header, or an agent's first
+        # programmatic request hits a confirmation page instead of the API
+        cfg = _cfg()
+        cfg["zrok"] = {"enabled": True}
+        ep = {"mcp": "https://abc.shares.zrok.io/mcp",
+              "rest": "https://abc.shares.zrok.io",
+              "docs": "https://abc.shares.zrok.io/docs",
+              "via_tunnel": True}
+        md = build_briefing(cfg, _project(), ep)
+        assert "skip_zrok_interstitial" in md
+        assert md.count("-H 'skip_zrok_interstitial: 1'") == 2  # MCP + REST self-test
+        # local-only briefing must NOT advertise the header
+        assert "skip_zrok_interstitial" not in build_briefing(_cfg(), _project(), ENDPOINTS)
+
     def test_zrok_enabled_but_url_not_ready_is_explicit(self):
         cfg = _cfg()
         cfg["zrok"] = {"enabled": True}
