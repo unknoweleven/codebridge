@@ -311,10 +311,15 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             acc = query_access(limit=200, project=project)
             lines = []
             for row in acc.get("rows", []):
-                ts, ip, _proj, req, status, _bi, _bo, dur, blocked = row[:9]
-                when = time.strftime("%m-%d %H:%M:%S", time.localtime(ts))
-                lines.append(f"{when}  {ip:<15}  {req}  ->  {status}  "
-                             f"{dur}ms" + ("  [BLOCKED]" if blocked else ""))
+                # query_access returns dict rows (keys: ts, ip, project,
+                # request_line, status_line, bytes_in, bytes_out,
+                # duration_ms, blocked)
+                when = time.strftime("%m-%d %H:%M:%S",
+                                     time.localtime(row["ts"]))
+                lines.append(
+                    f"{when}  {row['ip']:<15}  {row['request_line']}"
+                    f"  ->  {row['status_line']}  {row['duration_ms']}ms"
+                    + ("  [BLOCKED]" if row["blocked"] else ""))
             if not lines:
                 lines = ["（暂无访问记录 —— 网关每收到一个请求就记一行；"
                          "也可在「访问记录」里看完整表格）"]

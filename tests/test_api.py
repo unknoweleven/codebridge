@@ -308,6 +308,25 @@ class TestMisc:
         assert isinstance(r.json()["lines"], list)
         assert r.json()["lines"]  # placeholder hint when no access yet
 
+    def test_logs_gateway_tab_with_access_rows(self, client):
+        # regression: query_access returns dict rows; the old tuple unpacking
+        # crashed with a 500 as soon as the access DB had real rows
+        import app.gateway as gw
+        client.post("/api/projects", json=sample_body("a"))
+        gw._record("a", "203.0.113.9", "POST /mcp HTTP/1.1", "200",
+                   120, 456, 12, False)
+        r = client.get("/api/logs", params={"project": "a", "comp": "gateway"})
+        assert r.status_code == 200
+        lines = r.json()["lines"]
+        assert len(lines) == 1
+        assert "203.0.113.9" in lines[0] and "POST /mcp" in lines[0]
+        assert "[BLOCKED]" not in lines[0]
+        gw._record("a", "203.0.113.9", "GET /docs HTTP/1.1", "403",
+                   10, 20, 3, True)
+        lines = client.get("/api/logs",
+                           params={"project": "a", "comp": "gateway"}).json()["lines"]
+        assert any("[BLOCKED]" in ln for ln in lines)
+
     def test_logs_bad_comp_404(self, client):
         assert client.get("/api/logs", params={"project": "a", "comp": "nope"}).status_code == 404
 
