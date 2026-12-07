@@ -65,7 +65,12 @@ def main() -> None:
     )
     threading.Thread(target=server.run, daemon=True).start()
 
-    url = f"http://127.0.0.1:{port}"
+    # version in the URL defeats WebView2's heuristic cache: a cached page
+    # from an older version has a different URL, so a stale index.html can
+    # never be served for the new one (an old cached page rendering against a
+    # new backend fails silently - e.g. showing local addresses while saying
+    # 'via tunnel', because old JS does not know zrok endpoints)
+    url = f"http://127.0.0.1:{port}/?v={__version__}"
 
     # native window first; if the webview stack is broken on this machine
     # (pythonnet/WebView2 issues), fall back to the default browser instead

@@ -339,6 +339,17 @@ function fmtTime(ts) {
 async function boot() {
   const v = await jget("/api/version");
   $("version").textContent = "v" + v.version;
+  // stale-page guard: WebView2 may serve an old cached index.html for a URL it
+  // considers fresh. The window URL carries ?v=<version>; if that differs from
+  // the backend version the page is stale and MUST not be trusted.
+  const urlV = new URLSearchParams(location.search).get("v") || "";
+  if (urlV && urlV !== v.version) {
+    const bar = document.createElement("div");
+    bar.style.cssText = "background:#7a1f1f;color:#fff;padding:10px 14px;border-radius:6px;margin-bottom:16px;font-size:13px";
+    bar.innerHTML = "⚠️ 界面页面是旧版缓存(v" + esc(urlV) + ",后端是 v" + esc(v.version) +
+      "),显示的内容不可信。请按 <b>Ctrl+F5</b> 强制刷新,或重启 CodeBridge。";
+    document.querySelector("main").prepend(bar);
+  }
   await loadConfig();
   await refreshStatus();
   setInterval(refreshStatus, 4000);
@@ -367,6 +378,13 @@ function fillTunnelForm() {
   $("zrok_endpoint").value = z.api_endpoint || "";
   $("zrok_names").checked = !!z.unique_names;
   $("pypi_mirror").value = CFG.config.pypi_mirror || "";
+  // make the tunnel panel discoverable: auto-open when a provider is active
+  const box = $("tunnelBox");
+  if (f.enabled || z.enabled) {
+    box.open = true;
+    box.querySelector("summary").textContent =
+      `隧道设置（当前启用: ${f.enabled ? "frp" : "zrok"}）`;
+  }
 }
 
 async function saveTunnel() {
