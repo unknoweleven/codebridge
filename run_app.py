@@ -21,6 +21,12 @@ def ensure_stdio() -> None:
 
 ensure_stdio()
 
+# clear Mark-of-the-Web on release-zip installs before pythonnet/CLR loads
+if sys.platform == "win32":
+    from app.win_unblock import self_unblock
+
+    self_unblock()
+
 from app.main import main  # noqa: E402  (after stdio guard on purpose)
 
 if __name__ == "__main__":

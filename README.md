@@ -110,6 +110,16 @@ FRP_DIR=<frp解压目录> python tests/e2e_tunnel.py # 真实 frps+frpc 隧道 E
 ZROK_TOKEN=<zrok账户token> python tests/e2e_zrok.py # 真实 zrok SaaS 公网 E2E(公网 URL MCP 握手 + Bearer + XFF;需 zrok2 在 PATH 或 ZROK_DIR)
 ```
 
+## 故障排查(桌面窗口打不开时)
+
+- **报 `Failed to resolve Python.Runtime.Loader.Initialize`**:下载的 zip 被 Windows 打上了
+  Mark-of-the-Web 标记,拦住了 GUI 组件加载。v0.6.8 起启动时会自动清除本目录标记;若旧版本遇到,
+  可在解压目录用 PowerShell 执行 `Get-ChildItem -Recurse | Unblock-File`,或解压前右键 zip →
+  属性 → 勾选「解除锁定」
+- **报 `Unable to configure formatter 'default'`**:v0.6.6 及以下的已知问题,升级即可
+- **GUI 仍无法初始化**:v0.6.8 起会自动降级为浏览器模式(打开 http://127.0.0.1:8300),
+  托盘图标常驻,功能不受影响
+
 ## 获取便携版 zip
 
 **方式一(推荐):GitHub Release 下载**

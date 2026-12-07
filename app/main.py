@@ -4,6 +4,7 @@ import argparse
 import atexit
 import base64
 import threading
+import webbrowser
 
 import uvicorn
 from fastapi import FastAPI
@@ -60,11 +61,20 @@ def main() -> None:
     )
     threading.Thread(target=server.run, daemon=True).start()
 
-    import webview
+    url = f"http://127.0.0.1:{port}"
 
-    window = webview.create_window(
-        f"CodeBridge v{__version__}", f"http://127.0.0.1:{port}", width=920, height=720
-    )
+    # native window first; if the webview stack is broken on this machine
+    # (pythonnet/WebView2 issues), fall back to the default browser instead
+    # of crashing — the server and tray keep working either way
+    window = None
+    try:
+        import webview
+
+        window = webview.create_window(
+            f"CodeBridge v{__version__}", url, width=920, height=720
+        )
+    except Exception:
+        window = None
 
     quit_event = threading.Event()
 
@@ -72,20 +82,32 @@ def main() -> None:
         manager.shutdown()
         server.should_exit = True
         quit_event.set()
-        try:
-            window.destroy()
-        except Exception:
-            pass
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
 
     def on_show() -> None:
         try:
-            window.show()
+            if window is not None:
+                window.show()
+            else:
+                webbrowser.open(url)
         except Exception:
             pass
 
     icon = start_tray(on_show, on_quit)
 
-    webview.start()
+    if window is not None:
+        try:
+            webview.start()
+        except Exception:
+            window = None
+            webbrowser.open(url)
+    else:
+        webbrowser.open(url)
+
     if icon:
         quit_event.wait()
     manager.shutdown()
