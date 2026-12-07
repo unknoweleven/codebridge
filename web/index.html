@@ -509,6 +509,12 @@ async function refreshStatus() {
     renderZrokUrls(st.zrok && st.zrok.urls || {});
     if (!CFG) return;
     for (const p of CFG.projects || []) {
+      // endpoints arrive with every poll: a zrok share URL can resolve long
+      // after boot, and cards must pick it up without a page reload
+      const fresh = (st.endpoints || {})[p.name];
+      if (fresh) p.endpoints = fresh;
+    }
+    for (const p of CFG.projects || []) {
       const s = (st.projects || {})[p.name];
       // 后端只列出有进程的工程;没有条目 = 已全部停止,必须显式重置,
       // 否则旧的 serena:true 会被 spread 合并永远保留(停止后按钮不变)

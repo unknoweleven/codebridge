@@ -273,7 +273,17 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.get("/status")
     def status() -> dict:
-        return manager.status()
+        st = manager.status()
+        # endpoints change independently of process state (e.g. a zrok share
+        # URL resolves seconds after boot), so the UI poll must carry them
+        # too — cards otherwise stay blank/stale until a full page reload
+        cfg = store.load()
+        urls = manager.zrok_public_urls()
+        st["endpoints"] = {
+            p["name"]: generators.project_endpoints(cfg, p, zrok_urls=urls)
+            for p in cfg["projects"]
+        }
+        return st
 
     @router.get("/projects/{name}/briefing")
     def project_briefing(name: str) -> dict:

@@ -271,6 +271,14 @@ class TestMisc:
     def test_version(self, client):
         assert client.get("/api/version").json()["version"] == __import__("app").version.__version__
 
+    def test_status_carries_endpoints(self, client):
+        # cards refresh from the status poll; endpoints must ride along or a
+        # zrok URL resolving after boot never reaches them
+        client.post("/api/projects", json=sample_body("a"))
+        st = client.get("/api/status").json()
+        assert st["endpoints"]["a"]["mcp"].startswith("http://127.0.0.1:")
+        assert st["endpoints"]["a"]["docs"].endswith("/docs")
+
     def test_preview_frpc(self, client):
         client.post("/api/projects", json=sample_body("a"))
         toml = client.get("/api/preview/frpc").json()["toml"]
