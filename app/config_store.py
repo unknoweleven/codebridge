@@ -53,7 +53,48 @@ DEFAULTS: dict[str, Any] = {
         "unique_names": False,
     },
     "security": {"ui_password": "", "blocked_ips": []},
+    # external MCP servers the hub may aggregate (FastMCP composition):
+    # name: tool prefix + identifier; transport: "http" (streamable URL) or
+    # "stdio" (subprocess command); project-level mcp_servers lists pick names
+    "mcp_servers": [],
 }
+
+MCP_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
+
+
+def validate_mcp_servers(cfg: dict) -> list[str]:
+    errors: list[str] = []
+    seen: set[str] = set()
+    defined: dict[str, dict] = {}
+    for srv in cfg.get("mcp_servers") or []:
+        name = (srv.get("name") or "").strip()
+        if not name:
+            errors.append("an MCP server has no name")
+            continue
+        if not MCP_NAME_RE.match(name):
+            errors.append(
+                f"MCP server name '{name}' must be lowercase letters/digits/_ "
+                "and start with a letter (it becomes the tool prefix)")
+        if name in seen:
+            errors.append(f"duplicate MCP server name: {name}")
+        seen.add(name)
+        transport = (srv.get("transport") or "").strip()
+        if transport not in ("http", "stdio"):
+            errors.append(f"MCP server '{name}': transport must be 'http' or 'stdio'")
+        elif transport == "http" and not (srv.get("url") or "").strip():
+            errors.append(f"MCP server '{name}': http transport needs a URL")
+        elif transport == "stdio" and not (srv.get("command") or "").strip():
+            errors.append(f"MCP server '{name}': stdio transport needs a command")
+        defined[name] = srv
+    # project-level selections must reference known, enabled servers
+    for proj in cfg.get("projects") or []:
+        pname = proj.get("name") or "?"
+        for ref in proj.get("mcp_servers") or []:
+            if ref not in defined:
+                errors.append(f"{pname}: references unknown MCP server '{ref}'")
+            elif not defined[ref].get("enabled", True):
+                errors.append(f"{pname}: references disabled MCP server '{ref}'")
+    return errors
 
 
 def auto_ports(index: int, overrides: dict | None = None, frp: dict | None = None) -> dict:
@@ -78,6 +119,7 @@ def validate(cfg: dict) -> list[str]:
     zrok = cfg["zrok"]
     if frp.get("enabled") and zrok.get("enabled"):
         errors.append("frp and zrok tunnels are both enabled; enable only one")
+    errors += validate_mcp_servers(cfg)
     seen_local: dict[int, str] = {cfg["ports"]["app"]: "app"}
     seen_remote: dict[int, str] = {}
     names: set[str] = set()
@@ -154,6 +196,7 @@ def _migrate(data: dict) -> dict:
             proj.setdefault("name", _norm_name(proj.get("path", ""), i))
             proj.setdefault("enabled", True)
             proj.setdefault("api_key", "")
+            proj.setdefault("mcp_servers", [])
             if not proj.get("serena_context"):
                 proj["serena_context"] = DEFAULT_SERENA_CONTEXT
             for key, default in serena_advanced_defaults().items():

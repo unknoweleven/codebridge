@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
 $ZrokVersion = "2.0.11"
+$FastmcpVersion = "4.2.7"
 
 if (-not (Test-Path .venv)) { python -m venv .venv }
 .\.venv\Scripts\pip install -q -r requirements.txt pyinstaller
@@ -42,6 +43,7 @@ if (-not (Test-Path bundled\zrok2.exe)) {
 #   bundled\runtime\        portable CPython (uv python install, flattened)
 #   bundled\serena_pkg\     pip --target install of serena + deps
 #   bundled\mcpo_pkg\       pip --target install of mcpo + deps
+#   bundled\hub_pkg\        pip --target install of fastmcp (external MCP aggregation hub)
 #   bundled\entry_runner.py generic console-script launcher
 #
 # NOTE: do NOT use venvs here. A venv's exe launchers read pyvenv.cfg, which
@@ -89,6 +91,14 @@ if (-not (Test-Path bundled\serena_pkg\serena)) {
     if (-not (Test-Path bundled\serena_pkg\serena)) { throw "serena pre-install failed (serena package dir missing)" }
 }
 
+if (-not (Test-Path bundled\hub_pkg\fastmcp)) {
+    Write-Host "Pre-installing fastmcp into bundled\hub_pkg (external MCP aggregation hub) ..."
+    if (Test-Path bundled\hub_pkg) { Remove-Item -Recurse -Force bundled\hub_pkg }
+    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\hub_pkg "fastmcp==$FastmcpVersion"
+    if ($LASTEXITCODE -ne 0) { throw "fastmcp pre-install failed" }
+    if (-not (Test-Path bundled\hub_pkg\fastmcp)) { throw "fastmcp pre-install failed (fastmcp package dir missing)" }
+}
+
 if (-not (Test-Path bundled\mcpo_pkg\mcpo)) {
     Write-Host "Pre-installing mcpo into bundled\mcpo_pkg ..."
     if (Test-Path bundled\mcpo_pkg) { Remove-Item -Recurse -Force bundled\mcpo_pkg }
@@ -107,10 +117,10 @@ if (-not (Test-Path dist\CodeBridge\CodeBridge.exe)) {
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
 Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force
 # remove stale copies first: Copy-Item -Recurse -Force would nest dir-in-dir on a rerun
-foreach ($d in "runtime", "serena_pkg", "mcpo_pkg") {
+foreach ($d in "runtime", "serena_pkg", "mcpo_pkg", "hub_pkg") {
     if (Test-Path "dist\CodeBridge\bundled\$d") { Remove-Item -Recurse -Force "dist\CodeBridge\bundled\$d" }
 }
-Copy-Item bundled\runtime, bundled\serena_pkg, bundled\mcpo_pkg dist\CodeBridge\bundled\ -Recurse -Force
+Copy-Item bundled\runtime, bundled\serena_pkg, bundled\mcpo_pkg, bundled\hub_pkg dist\CodeBridge\bundled\ -Recurse -Force
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"

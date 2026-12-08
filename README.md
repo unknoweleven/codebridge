@@ -11,16 +11,17 @@
 每个工程独立一条完整链路,双入口覆盖两类 agent:
 
 ```
-                ┌─ MCP 入口(gw_mcp) ──→ Serena MCP(直连,9121+i)
+                ┌─ MCP 入口(gw_mcp) ──→ [聚合 hub] ──→ Serena MCP(9121+i)
 工程 i ── 网关 ──┤
-                └─ REST 入口(gw_rest) ─→ mcpo(内部 8200+i)──→ Serena
+                └─ REST 入口(gw_rest) ─→ mcpo(内部 8200+i)──→ [聚合 hub]
                           │
 隧道层(机器级,可插拔)←──────┘   frp:单 frpc 进程,每工程两条 tcp proxy
                                       zrok:每工程两个 zrok2 share,输出公网 URL
 ```
 
-- 能接入 MCP 的 agent → 用 **MCP 入口**(过访问网关直连 Serena)
+- 能接入 MCP 的 agent → 用 **MCP 入口**(过访问网关到聚合 hub)
 - 只能 HTTP 访问的 agent → 用 **REST 入口**(mcpo 自动生成 Swagger `/docs`)
+- **聚合 hub 未启用时**两个入口都直连 Serena;启用后 MCP 入口 → hub、mcpo 上游 → hub
 - **frp 是机器级传输层,与工程数量无关**:一个 frpc 进程,配置里含 N×2 条 proxy
 
 ### 端口表(第 i 个工程,自动分配,可改)
@@ -31,6 +32,7 @@
 | `mcpo_internal` | 8200+i | mcpo 内部端口(仅本机) |
 | `gw_mcp` | 9201+i | **MCP 网关入口**(访问记录/拉黑) |
 | `gw_rest` | 8123+i | **REST 网关入口**(访问记录/拉黑) |
+| `hub` | 8400+i | 外部 MCP 聚合 hub(mcpo_internal+200,启用外部 MCP 时) |
 | `remote_mcp` | 19201+i | frps 上的 MCP 远端端口 |
 | `remote_rest` | 18123+i | frps 上的 REST 远端端口 |
 
@@ -53,6 +55,23 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
   `Authorization: Bearer <api_key>`(或 `X-API-Key`),MCP 入口不再裸奔
 - **配置生效语义**:改某工程只重启该工程;改隧道设置只同步 frpc/zrok;删工程自动停进程并同步隧道
 - **端口自动分配与冲突校验**:本地端口与远端端口分开检查
+
+### 外部 MCP 聚合(v0.6.29+)
+
+除了 Serena 自带的工具,还可以把**任意其它 MCP server** 接进来,让同一个 agent 同时使用:
+
+1. 界面「外部 MCP」面板 → 添加一个 MCP server:
+   - **HTTP 型**:填 URL(如 `http://127.0.0.1:8511/mcp`,可带 headers)
+   - **stdio 型**:填启动命令(如 `uvx mcp-server-time --local-timezone Asia/Shanghai`;
+     `uvx` 开箱即用,`npx` 系需自行安装 Node.js)
+2. 在工程的「端口设置」里勾选要接入的源 → 该工程的聚合 hub 自动带上它们
+3. 命名规则:**Serena 工具保持原名**(`find_symbol` 等),外部工具自动加 `名字_` 前缀
+   (如注册名 `time` 的工具变成 `time_get_current_time`),不会互相冲突
+4. Agent 须知会自动列出该工程多出来的外部工具及前缀说明;体检条新增
+   「外部 MCP」「外部 MCP hub 进程」两项
+
+实现:每工程一个自动生成并托管的 [FastMCP](https://github.com/jlowin/fastmcp) 聚合进程,
+代理(mount)Serena 与已勾选的外部源;注册表变化自动热重启受影响的运行中工程。
 
 ### 隧道 provider 二选一
 

@@ -63,6 +63,7 @@ class UpdateProjectModel(BaseModel):
     serena_ignored_paths: list[str] | str | None = None
     serena_log_level: str | None = None
     serena_dashboard: bool | None = None
+    mcp_servers: list[str] | None = None
     ports: dict | None = None
 
 
@@ -86,6 +87,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "path": p["path"],
                 "enabled": p.get("enabled", True),
                 "api_key": p.get("api_key", ""),
+                "mcp_servers": p.get("mcp_servers", []),
                 "serena_context": p.get("serena_context", ""),
                 "serena_mode": p.get("serena_mode", ""),
                 "serena_tool_timeout": p.get("serena_tool_timeout"),
@@ -190,6 +192,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             target["serena_log_level"] = model.serena_log_level.strip().upper()
         if model.serena_dashboard is not None:
             target["serena_dashboard"] = model.serena_dashboard
+        if model.mcp_servers is not None:
+            target["mcp_servers"] = model.mcp_servers
         if model.ports:
             target["ports"] = {**target["ports"], **model.ports}
         new = store.save(old)
@@ -395,6 +399,20 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "运行中" if st.get("frpc") else "未运行")
             add("frps 服务器地址", bool(frp.get("server_addr")),
                 frp.get("server_addr") or "未填写")
+
+        # --- external MCP aggregation ---
+        ext = [s for s in (cfg.get("mcp_servers") or []) if s.get("enabled", True)]
+        hub_projects = [p["name"] for p in cfg["projects"] if p.get("mcp_servers")]
+        if ext or hub_projects:
+            add("外部 MCP", bool(ext),
+                f"{len(ext)} 个已启用" if ext else "配置了引用但没有已启用的外部 MCP")
+            st_projects = st["projects"]
+            hub_running = sum(
+                1 for n in hub_projects
+                if (st_projects.get(n, {}).get("hub") or False)
+            )
+            add("外部 MCP hub 进程", hub_running == len(hub_projects) and bool(hub_projects),
+                f"{hub_running}/{len(hub_projects)} 运行中" if hub_projects else "无工程引用外部 MCP")
 
         # --- per-project process state ---
         for p in cfg["projects"]:

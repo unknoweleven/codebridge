@@ -50,7 +50,8 @@ jobs:
             "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\entry_runner.py",
             "$env:TEMP\zipcheck\CodeBridge\bundled\serena_pkg\serena",
-            "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_pkg\mcpo"
+            "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_pkg\mcpo",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg\fastmcp"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f)) { throw "zip is missing $f" }

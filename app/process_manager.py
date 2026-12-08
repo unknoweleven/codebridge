@@ -222,6 +222,7 @@ class ProcessManager:
         self.blocked_ips: set[str] = set()
         self._ready: dict[str, dict[str, bool]] = {}
         self._frpc_toml: str = ""
+        self._hub_sig: dict[str, str] = {}  # project -> generated hub script
         self._zrok_keys: list[str] = []
         self._zrok_sig: str = ""
         self._zrok_error: str = ""
@@ -276,9 +277,13 @@ class ProcessManager:
             log_dir = paths.log_dir()
             slug = self._slug(name)
             auto = bool(cfg.get("auto_restart", True))
+            hub_on = generators.hub_enabled(cfg, project)
+            mcpo_upstream = (
+                generators.hub_port(project) if hub_on else ports["serena"]
+            )
             for comp, cmd in (
                 ("serena", generators.serena_command(project)),
-                ("mcpo", generators.mcpo_command(project)),
+                ("mcpo", generators.mcpo_command(project, upstream_port=mcpo_upstream)),
             ):
                 self._procs[f"{name}:{comp}"] = ManagedProcess(
                     f"{name}:{comp}",
@@ -287,6 +292,20 @@ class ProcessManager:
                     log_file=log_dir / f"{slug}--{comp}.log",
                     env=generators.uv_env(cfg),
                 )
+            if hub_on:
+                # the generated hub script is derived from the config; write
+                # it fresh on every start (same pattern as frpc.toml)
+                hub_script = generators.write_hub_files(cfg, project)
+                hub_cmd, hub_env_extra = generators.hub_command(cfg, project)
+                hub_env = {**generators.uv_env(cfg), **hub_env_extra}
+                self._procs[f"{name}:hub"] = ManagedProcess(
+                    f"{name}:hub",
+                    hub_cmd,
+                    auto_restart=auto,
+                    log_file=log_dir / f"{slug}--hub.log",
+                    env=hub_env,
+                )
+                self._hub_sig[name] = hub_script
 
         serena_proc = self._procs[f"{name}:serena"]
         serena_proc.start()
@@ -317,14 +336,23 @@ class ProcessManager:
                     )
             except OSError as exc:
                 serena_proc.log(f"[codebridge] serena project.yml sync failed: {exc}")
+        ready_hub = True
+        if f"{name}:hub" in self._procs:
+            self._procs[f"{name}:hub"].start()
+            ready_hub = wait_http_ready(
+                f"http://127.0.0.1:{generators.hub_port(project)}/mcp", timeout=60
+            )
+            self._procs[f"{name}:hub"].log(f"[codebridge] hub ready: {ready_hub}")
         self._procs[f"{name}:mcpo"].start()
         ready_mcpo = wait_http_ready(
             f"http://127.0.0.1:{ports['mcpo_internal']}/docs", timeout=60
         )
-        self._ready[name] = {"serena": ready_serena, "mcpo": ready_mcpo}
+        self._ready[name] = {"serena": ready_serena, "mcpo": ready_mcpo, "hub": ready_hub}
         self._procs[f"{name}:serena"].log(f"[codebridge] serena ready: {ready_serena}")
         self._procs[f"{name}:mcpo"].log(f"[codebridge] mcpo ready: {ready_mcpo}")
-        self._start_project_gateways(project)
+        self._start_project_gateways(
+            project, mcp_target=generators.hub_port(project) if hub_on else ports["serena"]
+        )
         return self._ready[name]
 
     def stop_project(self, name: str) -> None:
@@ -333,10 +361,11 @@ class ProcessManager:
         self._ready.pop(name, None)
 
     def _stop_project_locked(self, name: str) -> None:
-        for comp in ("mcpo", "serena"):
+        for comp in ("mcpo", "hub", "serena"):
             proc = self._procs.pop(f"{name}:{comp}", None)
             if proc:
                 proc.stop()
+        self._hub_sig.pop(name, None)
         for kind in ("mcp", "rest"):
             gw = self._gateways.pop(f"{name}:{kind}", None)
             if gw:
@@ -348,11 +377,15 @@ class ProcessManager:
         # Project deletion/disabling still rebuilds the share set because the
         # zrok signature changes and _sync_tunnel recreates it.
 
-    def _start_project_gateways(self, project: dict) -> None:
+    def _start_project_gateways(self, project: dict, mcp_target: int | None = None) -> None:
         name = project["name"]
         ports = project["ports"]
+        # when an external-MCP hub is running, the MCP entry must point at the
+        # hub (aggregated tools), not straight at Serena -- a hardcoded Serena
+        # target made external tools invisible to MCP agents while REST agents
+        # (via mcpo -> hub) saw them fine
         targets = (
-            ("mcp", ports["gw_mcp"], ports["serena"]),
+            ("mcp", ports["gw_mcp"], mcp_target or ports["serena"]),
             ("rest", ports["gw_rest"], ports["mcpo_internal"]),
         )
         for kind, listen_port, target_port in targets:
@@ -592,7 +625,16 @@ class ProcessManager:
 
         for name, proj in new.items():
             was_running = f"{name}:serena" in self._procs
-            changed = name not in old or old[name] != proj
+            # the global external-MCP registry feeds the per-project hub, so a
+            # registry change must restart running hubs even when the project
+            # dict itself is unchanged
+            hub_changed = (
+                was_running
+                and name in old
+                and generators.render_hub_script(old_cfg, proj)
+                != generators.render_hub_script(new_cfg, proj)
+            )
+            changed = name not in old or old[name] != proj or hub_changed
             if name not in old:
                 if proj.get("enabled", True):
                     self.start_project_async(new_cfg, proj)

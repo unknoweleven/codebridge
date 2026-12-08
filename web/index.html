@@ -136,6 +136,28 @@
     <pre id="frpc_preview" style="display:none"></pre>
   </details>
 
+  <details id="extBox">
+    <summary>外部 MCP（给 agent 增加 Serena 之外的工具）</summary>
+    <div class="hint">把其它 MCP server 聚合进工程的工具入口：Serena 工具<b>保持原名</b>，外部工具自动加 <b>名字_</b> 前缀。到工程「端口设置」里勾选要接入哪些；示例：uvx mcp-server-fetch（Python，用内置 uv 直接跑）、npx -y @modelcontextprotocol/server-everything（Node，需已装 Node）。</div>
+    <div id="ext_list"></div>
+    <div class="row" style="margin-top:8px">
+      <div><label>名称（即工具前缀）</label><input type="text" id="ext_name" placeholder="fetch"></div>
+      <div><label>类型</label><select id="ext_transport" onchange="$('ext_addr_row').style.display=this.value==='http'?'':'none';$('ext_cmd_row').style.display=this.value==='stdio'?'':'none'">
+        <option value="http">http（远程 URL）</option>
+        <option value="stdio">stdio（本地命令）</option>
+      </select></div>
+    </div>
+    <div id="ext_addr_row"><label>URL（MCP streamable-http 端点）</label>
+      <input type="text" id="ext_url" placeholder="http://127.0.0.1:9000/mcp"></div>
+    <div id="ext_cmd_row" style="display:none"><label>启动命令（子进程）</label>
+      <input type="text" id="ext_command" placeholder="uvx mcp-server-fetch"></div>
+    <div class="check"><input type="checkbox" id="ext_enabled" checked><span>启用</span></div>
+    <div style="margin-top:8px">
+      <button onclick="addExtServer()">添加外部 MCP</button>
+      <span class="msg" id="ext_msg"></span>
+    </div>
+  </details>
+
   <details>
     <summary>安全设置</summary>
     <div class="row">
@@ -194,6 +216,7 @@
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
+    <div id="pt_ext"></div>
 
     <details id="pt_adv" style="margin-top:8px">
       <summary style="cursor:pointer;font-weight:600">Serena 高级配置（模式 / 超时 / 工具裁剪 / 只读）</summary>
@@ -371,6 +394,7 @@ async function loadConfig() {
   CFG = await jget("/api/config");
   renderCards();
   fillTunnelForm();
+  renderExtList();
   fillBlocked();
   fillAccessFilter();
 }
@@ -421,6 +445,79 @@ async function saveTunnel() {
     toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "") + (z.enabled ? "，zrok 已同步" : ""));
   } catch (e) { toast("保存失败: " + e.message); }
   refreshStatus();
+}
+
+function renderExtList() {
+  const list = CFG.config.mcp_servers || [];
+  const el = $("ext_list");
+  if (!list.length) {
+    el.innerHTML = '<div class="hint">尚未配置外部 MCP。添加后到工程「端口设置」勾选接入。</div>';
+    return;
+  }
+  el.innerHTML = list.map((s, i) => `
+    <div class="row" style="align-items:center;margin:2px 0">
+      <div style="flex:1"><b>${esc(s.name)}</b> <span class="msg">${esc(s.transport === "http" ? (s.url || "") : (s.command || ""))}</span></div>
+      <div style="flex:0">
+        <label style="display:inline;font-weight:400"><input type="checkbox" ${s.enabled !== false ? "checked" : ""} onchange="toggleExt(${i}, this.checked)"> 启用</label>
+        <button class="small danger" onclick="delExt(${i})">删除</button>
+      </div>
+    </div>`).join("");
+}
+
+async function saveMcpServers(servers) {
+  try {
+    const res = await jput("/api/config", { mcp_servers: servers });
+    CFG.config = res.config;
+    renderExtList();
+    renderCards();
+    toast("外部 MCP 已保存；引用它的工程重启后生效");
+  } catch (e) { toast("保存失败: " + e.message); }
+}
+
+function addExtServer() {
+  const name = $("ext_name").value.trim();
+  if (!name) { toast("先填名称"); return; }
+  const transport = $("ext_transport").value;
+  const addr = (transport === "http" ? $("ext_url") : $("ext_command")).value.trim();
+  if (!addr) { toast(transport === "http" ? "先填 URL" : "先填启动命令"); return; }
+  const servers = [...(CFG.config.mcp_servers || []), {
+    name, transport,
+    url: transport === "http" ? addr : "",
+    command: transport === "stdio" ? addr : "",
+    enabled: $("ext_enabled").checked,
+  }];
+  $("ext_name").value = ""; $("ext_url").value = ""; $("ext_command").value = "";
+  saveMcpServers(servers);
+}
+
+function toggleExt(i, on) {
+  const s = [...(CFG.config.mcp_servers || [])];
+  s[i] = { ...s[i], enabled: on };
+  saveMcpServers(s);
+}
+
+function delExt(i) {
+  const s = [...(CFG.config.mcp_servers || [])];
+  s.splice(i, 1);
+  saveMcpServers(s);
+}
+
+function renderPortExtChoices(project) {
+  const servers = CFG.config.mcp_servers || [];
+  const chosen = new Set(project.mcp_servers || []);
+  const el = $("pt_ext");
+  if (!servers.length) {
+    el.innerHTML = '<div class="hint">还没有外部 MCP；在下方「外部 MCP」面板里添加后可在此勾选接入。</div>';
+    return;
+  }
+  el.innerHTML = '<label>接入的外部 MCP（勾选后此工程 agent 可用其工具，工具名带 前缀_）</label>' +
+    servers.map(s => `<div class="check"><input type="checkbox" id="pt_ext_${esc(s.name)}" ${chosen.has(s.name) ? "checked" : ""}><span>${esc(s.name)} <span class="msg">${esc(s.transport === "http" ? (s.url || "") : (s.command || ""))}</span></span></div>`).join("");
+}
+
+function collectPortExtChoices() {
+  return (CFG.config.mcp_servers || [])
+    .map(s => s.name)
+    .filter(n => { const el = $(`pt_ext_${n}`); return el && el.checked; });
 }
 
 async function previewFrpc() {
@@ -709,6 +806,7 @@ function openPorts(name) {
   $("ctx_hint").textContent = "当前工具集：" + (p.serena_context || "claude-code") +
     "；更换后保存即重启该工程生效。";
   $("pt_key").value = p.api_key || "";
+  renderPortExtChoices(p);
   $("pt_mode").value = p.serena_mode || "";
   $("pt_tooltimeout").value = p.serena_tool_timeout ?? "";
   $("pt_loglevel").value = p.serena_log_level || "";
@@ -738,6 +836,7 @@ async function submitPorts() {
       name: project,
       ports,
       api_key: $("pt_key").value.trim(),
+      mcp_servers: collectPortExtChoices(),
       serena_context: $("pt_context").value,
       serena_mode: $("pt_mode").value.trim(),
       serena_tool_timeout: $("pt_tooltimeout").value ? parseFloat($("pt_tooltimeout").value) : null,
