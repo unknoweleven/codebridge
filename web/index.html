@@ -188,6 +188,9 @@
       <div><label>隧道远端 MCP 端口</label><input type="number" id="pt_rmcp"></div>
       <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
     </div>
+    <label>API Key（Bearer 鉴权密钥，保护网关与公网入口）</label>
+    <input type="text" id="pt_key" placeholder="留空 = 无鉴权（不推荐）">
+    <div class="hint">这就是 Agent 须知里 <b>Authorization: Bearer &lt;这里&gt;</b> 的值；保存后正在运行的工程会自动重启并立即用新密钥，须知同步更新。</div>
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
@@ -705,6 +708,7 @@ function openPorts(name) {
   fillContextSelect($("pt_context"), p.serena_context || "claude-code");
   $("ctx_hint").textContent = "当前工具集：" + (p.serena_context || "claude-code") +
     "；更换后保存即重启该工程生效。";
+  $("pt_key").value = p.api_key || "";
   $("pt_mode").value = p.serena_mode || "";
   $("pt_tooltimeout").value = p.serena_tool_timeout ?? "";
   $("pt_loglevel").value = p.serena_log_level || "";
@@ -733,6 +737,7 @@ async function submitPorts() {
     await jput("/api/projects", {
       name: project,
       ports,
+      api_key: $("pt_key").value.trim(),
       serena_context: $("pt_context").value,
       serena_mode: $("pt_mode").value.trim(),
       serena_tool_timeout: $("pt_tooltimeout").value ? parseFloat($("pt_tooltimeout").value) : null,
