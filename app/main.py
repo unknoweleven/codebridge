@@ -83,12 +83,31 @@ def main() -> None:
     # native window first; if the webview stack is broken on this machine
     # (pythonnet/WebView2 issues), fall back to the default browser instead
     # of crashing — the server and tray keep working either way
+    class _NativeBridge:
+        """Tiny js_api bridge for the things a browser page cannot do natively
+        (folder picking). The web UI hides these buttons when the bridge is
+        absent, so the browser fallback keeps working unchanged."""
+
+        def select_folder(self):
+            try:
+                import webview
+                if not webview.windows:
+                    return ""
+                result = webview.windows[0].create_file_dialog(
+                    webview.FOLDER_DIALOG)
+                if isinstance(result, (list, tuple)):
+                    return str(result[0]) if result else ""
+                return str(result) if result else ""
+            except Exception:
+                return ""  # cancel/failure -> JS keeps manual input
+
     window = None
     try:
         import webview
 
         window = webview.create_window(
-            f"CodeBridge v{__version__}", url, width=920, height=720
+            f"CodeBridge v{__version__}", url, width=920, height=720,
+            js_api=_NativeBridge(),
         )
     except Exception:
         window = None

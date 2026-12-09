@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import shutil
 import time
+
+# envcheck's 外部源可达 item probes real upstreams; the strip auto-refreshes
+# every 10s, so results are cached (2 min TTL) to avoid hammering them
+_reach_cache: dict[str, tuple[float, bool]] = {}
+_REACH_TTL = 120.0
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -31,6 +36,10 @@ class NameModel(BaseModel):
 class TestModel(BaseModel):
     name: str
     kind: str  # "mcp" | "rest"
+
+
+class TestServerModel(BaseModel):
+    name: str  # external MCP server registry name
 
 
 class AddProjectModel(BaseModel):
@@ -116,6 +125,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.put("/config")
     def put_config(model: ConfigModel) -> dict:
         old = store.load()
+        if model.model_dump().get("mcp_servers") is not None:
+            _reach_cache.clear()  # registry changed: force fresh probes
         # partial saves (tunnel form, password form) must patch over the
         # CURRENT config — merging into DEFAULTS alone would reset any key
         # the form doesn't send (projects included) to its default
@@ -277,6 +288,29 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         return {"kind": model.kind, "local": local, "remote": remote,
                 "ok": ok, "summary": summary}
 
+    @router.post("/mcp_servers/test")
+    def test_mcp_server(model: TestServerModel) -> dict:
+        """Probe one registered external MCP source: real MCP handshake plus
+        tools/list, so the UI can show reachability AND the tool inventory
+        before any agent is connected."""
+        cfg = store.load()
+        srv = next((s for s in (cfg.get("mcp_servers") or [])
+                    if s.get("name") == model.name), None)
+        if srv is None:
+            raise HTTPException(404, f"unknown MCP server: {model.name}")
+        transport = (srv.get("transport") or "").strip()
+        if transport == "http":
+            result = probe_mod.probe_mcp_url(
+                (srv.get("url") or "").strip(), api_key="", timeout=15,
+                extra_headers=srv.get("headers") or None)
+        else:
+            cmd = generators.stdio_command(srv)
+            # uv runs with the configured PyPI mirror so uvx-based servers
+            # survive mainland networks (same env the hub would use)
+            result = probe_mod.probe_mcp_stdio(cmd, env=generators.uv_env(cfg), timeout=25)
+        result["name"] = model.name
+        return result
+
     @router.post("/stop")
     def stop_all() -> dict:
         manager.stop_all()
@@ -406,6 +440,35 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         if ext or hub_projects:
             add("外部 MCP", bool(ext),
                 f"{len(ext)} 个已启用" if ext else "配置了引用但没有已启用的外部 MCP")
+            # reachability, not just "configured": a dead source silently
+            # contributes zero tools to the hub, which used to be invisible.
+            # http sources get a real handshake probe; stdio sources get a
+            # cheap command-existence check (full spawn probing belongs to
+            # the per-source test button, not the boot health check)
+            dead = []
+            now = time.monotonic()
+            for s in ext:
+                name = s.get("name") or "?"
+                cached = _reach_cache.get(name)
+                if cached and now - cached[0] < _REACH_TTL:
+                    if not cached[1]:
+                        dead.append(name)
+                    continue
+                if (s.get("transport") or "").strip() == "http":
+                    r = probe_mod.probe_mcp_url((s.get("url") or "").strip(),
+                                                api_key="", timeout=5,
+                                                extra_headers=s.get("headers") or None)
+                    ok = bool(r.get("ok"))
+                else:
+                    cmd = generators.stdio_command(s)
+                    ok = bool(cmd) and shutil.which(cmd[0]) is not None
+                _reach_cache[name] = (now, ok)
+                if not ok:
+                    dead.append(name)
+            n = len(ext)
+            add("外部源可达", not dead,
+                f"{n - len(dead)}/{n} 可达" if not dead
+                else f"不可达: {', '.join(dead)}(点该源的『测试』看第一现场原因)")
             st_projects = st["projects"]
             hub_running = sum(
                 1 for n in hub_projects

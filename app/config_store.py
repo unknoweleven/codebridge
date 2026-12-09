@@ -85,6 +85,12 @@ def validate_mcp_servers(cfg: dict) -> list[str]:
             errors.append(f"MCP server '{name}': http transport needs a URL")
         elif transport == "stdio" and not (srv.get("command") or "").strip():
             errors.append(f"MCP server '{name}': stdio transport needs a command")
+        desc = srv.get("description")
+        if desc is not None:
+            if not isinstance(desc, str):
+                errors.append(f"MCP server '{name}': description must be text")
+            elif len(desc) > 500:
+                errors.append(f"MCP server '{name}': description too long (max 500)")
         defined[name] = srv
     # project-level selections must reference known, enabled servers
     for proj in cfg.get("projects") or []:

@@ -8,6 +8,9 @@ api_key accepted.
 from __future__ import annotations
 
 import json
+import queue
+import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -74,13 +77,26 @@ def probe_mcp(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict
     return probe_mcp_url(f"http://{host}:{port}/mcp", api_key, timeout)
 
 
-def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
+def _tool_list(tl: list, cap: int = 300) -> list[dict]:
+    """Normalize a tools/list payload into [{name, description}] rows."""
+    rows = []
+    for t in tl:
+        if not isinstance(t, dict):
+            continue
+        desc = str(t.get("description") or "").strip()
+        rows.append({"name": str(t.get("name") or ""),
+                     "description": desc[:cap]})
+    return rows
+
+
+def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0,
+                  extra_headers: dict | None = None) -> dict:
     """Full MCP handshake: initialize -> initialized -> tools/list.
     Works for any Streamable-HTTP MCP entry (local gateway or public tunnel).
     Returns {ok, summary, ...} usable directly as an API answer."""
     try:
         status, hdrs, raw, ms = _request(
-            "POST", url, _auth_headers(api_key, url=url),
+            "POST", url, _auth_headers(api_key, extra=extra_headers, url=url),
             json.dumps(INITIALIZE_BODY).encode(), timeout)
     except urllib.error.HTTPError as e:
         return {"ok": False, "kind": "mcp", "status": e.code,
@@ -98,6 +114,7 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
     server = (msg.get("result") or {}).get("serverInfo") or {}
     session = hdrs.get("mcp-session-id") or ""
     tools = None
+    tool_list = None
     try:
         follow = _auth_headers(api_key, url=url, extra={
             "mcp-protocol-version": "2024-11-05",
@@ -111,6 +128,7 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
             tl = (msg2.get("result") or {}).get("tools")
             if isinstance(tl, list):
                 tools = len(tl)
+                tool_list = _tool_list(tl)
     except Exception:
         tools = None  # handshake already proved the entry works
     summary = "握手 OK,server=" + str(server.get("name") or "?")
@@ -119,7 +137,103 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0) -> dict:
     if tools is not None:
         summary += f",{tools} 个工具"
     return {"ok": True, "kind": "mcp", "status": status, "server": server,
-            "tools": tools, "latency_ms": round(ms), "summary": summary}
+            "tools": tools, "tool_list": tool_list,
+            "latency_ms": round(ms), "summary": summary}
+
+
+def probe_mcp_stdio(cmd: list[str], env: dict | None = None,
+                    timeout: float = 25.0) -> dict:
+    """Probe a stdio MCP server: spawn it, speak newline-delimited JSON-RPC
+    over stdin/stdout (initialize -> initialized -> tools/list), then reap it.
+    Returns the same shape as probe_mcp_url so the UI can treat both alike."""
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env, text=True, encoding="utf-8",
+            errors="replace", bufsize=1)
+    except OSError as e:
+        return {"ok": False, "kind": "mcp", "status": 0,
+                "error": f"启动不了: {e}"}
+
+    lines: queue.Queue = queue.Queue()
+
+    def _pump(pipe):  # keep both pipes drained; stdout lines feed the queue
+        try:
+            for line in pipe:
+                lines.put(line)
+        except Exception:
+            pass
+
+    threads = [threading.Thread(target=_pump, args=(proc.stdout,), daemon=True),
+               threading.Thread(target=_pump, args=(proc.stderr,), daemon=True)]
+    for th in threads:
+        th.start()
+
+    def _send(msg: dict) -> None:
+        proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+
+    def _wait_resp(msg_id: float) -> dict | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                line = lines.get(timeout=min(1.0, deadline - time.monotonic()))
+            except queue.Empty:
+                continue
+            line = line.strip()
+            if not line.startswith("{"):
+                continue  # servers must keep logs off stdout, but be lenient
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("id") == msg_id and "result" in msg:
+                return msg
+        return None
+
+    try:
+        _send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": INITIALIZE_BODY["params"]})
+        init = _wait_resp(1)
+        if init is None:
+            return {"ok": False, "kind": "mcp", "status": 0,
+                    "error": f"握手超时或进程退出(code={proc.poll()})"}
+        server = ((init.get("result") or {}).get("serverInfo") or {})
+        _send(INITIALIZED_NOTIF)
+        _send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        tl_msg = _wait_resp(2)
+        tools = tool_list = None
+        if tl_msg is not None:
+            tl = (tl_msg.get("result") or {}).get("tools")
+            if isinstance(tl, list):
+                tools = len(tl)
+                tool_list = _tool_list(tl)
+        ms = (time.monotonic() - t0) * 1000
+        summary = "握手 OK,server=" + str(server.get("name") or "?")
+        if tools is not None:
+            summary += f",{tools} 个工具"
+        return {"ok": True, "kind": "mcp", "status": 200, "server": server,
+                "tools": tools, "tool_list": tool_list,
+                "latency_ms": round(ms), "summary": summary}
+    finally:
+        # terminate FIRST: closing a pipe whose reader thread is still
+        # blocked in readline deadlocks on the TextIOWrapper lock until the
+        # child happens to exit; after termination the pumps get EOF and
+        # every close is instant
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except Exception:
+                pass
 
 
 def probe_rest(host: str, port: int, api_key: str, timeout: float = 10.0) -> dict:

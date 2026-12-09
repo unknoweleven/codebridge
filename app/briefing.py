@@ -168,7 +168,9 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
             ns = src.get("namespace") or ""
             label = src.get("name") or ns
             origin = "远程服务" if src.get("transport") == "http" else "本地子进程"
-            add(f"- **{ns}_\\***:来自外部 MCP「{label}」({origin})——"
+            desc = (src.get("description") or "").strip()
+            lead = f"{desc}——" if desc else ""
+            add(f"- **{ns}_\\***:{lead}来自外部 MCP「{label}」({origin})——"
                 f"工具名以 `{ns}_` 开头,如 `{ns}_<工具名>`")
         add("- Serena 自身工具名**没有前缀**(find_symbol 等保持原名);"
             "以 `tools/list` 实测为准,不要猜工具名")

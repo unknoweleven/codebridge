@@ -138,7 +138,7 @@
 
   <details id="extBox">
     <summary>外部 MCP（给 agent 增加 Serena 之外的工具）</summary>
-    <div class="hint">把其它 MCP server 聚合进工程的工具入口：Serena 工具<b>保持原名</b>，外部工具自动加 <b>名字_</b> 前缀。到工程「端口设置」里勾选要接入哪些；示例：uvx mcp-server-fetch（Python，用内置 uv 直接跑）、npx -y @modelcontextprotocol/server-everything（Node，需已装 Node）。</div>
+    <div class="hint">把其它 MCP server 聚合进工程的工具入口：Serena 工具<b>保持原名</b>，外部工具自动加 <b>名字_</b> 前缀。到工程「设置」里勾选要接入哪些；示例：uvx mcp-server-fetch（Python，用内置 uv 直接跑）、npx -y @modelcontextprotocol/server-everything（Node，需已装 Node）。</div>
     <div id="ext_list"></div>
     <div class="row" style="margin-top:8px">
       <div><label>名称（即工具前缀）</label><input type="text" id="ext_name" placeholder="fetch"></div>
@@ -151,6 +151,8 @@
       <input type="text" id="ext_url" placeholder="http://127.0.0.1:9000/mcp"></div>
     <div id="ext_cmd_row" style="display:none"><label>启动命令（子进程）</label>
       <input type="text" id="ext_command" placeholder="uvx mcp-server-fetch"></div>
+    <label>用途描述（可选，会写进 Agent 须知，让 agent 知道这组工具是干嘛的）</label>
+    <input type="text" id="ext_desc" placeholder="如：时间与时区查询，注意参数是 IANA 时区名">
     <div class="check"><input type="checkbox" id="ext_enabled" checked><span>启用</span></div>
     <div style="margin-top:8px">
       <button onclick="addExtServer()">添加外部 MCP</button>
@@ -180,9 +182,17 @@
     <label>工程名称（用于端口命名与隧道名）</label>
     <input type="text" id="np_name" placeholder="my-repo">
     <label>本地代码目录</label>
-    <input type="text" id="np_path" placeholder="D:\projects\my-repo">
-    <label>API Key（保护该工程的 REST 访问，可留空）</label>
-    <input type="text" id="np_key">
+    <div style="display:flex;gap:6px">
+      <input type="text" id="np_path" placeholder="D:\projects\my-repo">
+      <button class="small ghost" id="np_browse" style="display:none;flex:none;align-self:center"
+              onclick="pickFolder()">浏览…</button>
+    </div>
+    <label>API Key（Bearer 鉴权密钥，保护该工程的 MCP 与 REST 入口；可留空）</label>
+    <div style="display:flex;gap:6px">
+      <input type="text" id="np_key">
+      <button class="small ghost" style="flex:none;align-self:center"
+              onclick="genKey('np_key')">随机生成</button>
+    </div>
     <label>Serena 工具集（context）</label>
     <select id="np_context"></select>
     <div class="check"><input type="checkbox" id="np_start" checked><span>添加后立即启动</span></div>
@@ -197,7 +207,7 @@
 
 <div class="modal-mask" id="m_ports">
   <div class="modal">
-    <h3>端口设置 — <span id="pt_name"></span></h3>
+    <h3>工程设置 — <span id="pt_name"></span></h3>
     <div class="row">
       <div><label>Serena MCP 端口</label><input type="number" id="pt_serena"></div>
       <div><label>mcpo 内部端口</label><input type="number" id="pt_mcpo"></div>
@@ -211,7 +221,11 @@
       <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
     </div>
     <label>API Key（Bearer 鉴权密钥，保护网关与公网入口）</label>
-    <input type="text" id="pt_key" placeholder="留空 = 无鉴权（不推荐）">
+    <div style="display:flex;gap:6px">
+      <input type="text" id="pt_key" placeholder="留空 = 无鉴权（不推荐）">
+      <button class="small ghost" style="flex:none;align-self:center"
+              onclick="genKey('pt_key')">随机生成</button>
+    </div>
     <div class="hint">这就是 Agent 须知里 <b>Authorization: Bearer &lt;这里&gt;</b> 的值；保存后正在运行的工程会自动重启并立即用新密钥，须知同步更新。</div>
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
@@ -283,6 +297,14 @@
     <pre id="lg_body">加载中…</pre>
     <div class="foot"><button class="ghost" onclick="copyLogs()">复制日志</button>
       <button class="ghost" onclick="closeModal('m_logs')">关闭</button></div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_exttest">
+  <div class="modal wide">
+    <h3 id="exttest_title">测试结果</h3>
+    <div id="exttest_body" style="max-height:420px;overflow:auto">加载中…</div>
+    <div class="foot"><button class="ghost" onclick="closeModal('m_exttest')">关闭</button></div>
   </div>
 </div>
 
@@ -372,6 +394,7 @@ function fmtTime(ts) {
 async function boot() {
   const v = await jget("/api/version");
   $("version").textContent = "v" + v.version;
+  initNative();  // pywebview may already be ready before this script ran
   // stale-page guard: WebView2 may serve an old cached index.html for a URL it
   // considers fresh. The window URL carries ?v=<version>; if that differs from
   // the backend version the page is stale and MUST not be trusted.
@@ -451,26 +474,62 @@ function renderExtList() {
   const list = CFG.config.mcp_servers || [];
   const el = $("ext_list");
   if (!list.length) {
-    el.innerHTML = '<div class="hint">尚未配置外部 MCP。添加后到工程「端口设置」勾选接入。</div>';
+    el.innerHTML = '<div class="hint">尚未配置外部 MCP。添加后到工程「设置」勾选接入。</div>';
     return;
   }
   el.innerHTML = list.map((s, i) => `
     <div class="row" style="align-items:center;margin:2px 0">
-      <div style="flex:1"><b>${esc(s.name)}</b> <span class="msg">${esc(s.transport === "http" ? (s.url || "") : (s.command || ""))}</span></div>
+      <div style="flex:1"><b>${esc(s.name)}</b> <span class="msg">${esc(s.transport === "http" ? (s.url || "") : (s.command || ""))}</span>
+        <input type="text" style="margin-top:2px" placeholder="用途描述（写进 Agent 须知）"
+               value="${esc(s.description || "")}" onchange="saveDesc(${i}, this.value)"></div>
       <div style="flex:0">
+        <button class="small ghost" onclick="testExt('${esc(s.name)}')">测试</button>
         <label style="display:inline;font-weight:400"><input type="checkbox" ${s.enabled !== false ? "checked" : ""} onchange="toggleExt(${i}, this.checked)"> 启用</label>
         <button class="small danger" onclick="delExt(${i})">删除</button>
       </div>
     </div>`).join("");
 }
 
-async function saveMcpServers(servers) {
+async function saveDesc(i, value) {
+  const s = [...(CFG.config.mcp_servers || [])];
+  s[i] = { ...s[i], description: value.trim() };
+  await saveMcpServers(s, true);
+}
+
+async function testExt(name) {
+  toast("测试中…");
+  try {
+    const d = await jpost("/api/mcp_servers/test", { name });
+    showToolsModal(`外部 MCP「${name}」测试结果`, d);
+  } catch (e) { toast(`测试失败: ${e.message}`); }
+}
+
+function showToolsModal(title, d) {
+  $("exttest_title").textContent = title;
+  let html = d.ok
+    ? `<div class="hint">✅ ${esc(d.summary)}（${esc(String(d.latency_ms))}ms）</div>`
+    : `<div class="hint">❌ 连不上：${esc(d.error || "未知原因")}</div>`;
+  if (d.ok && Array.isArray(d.tool_list) && d.tool_list.length) {
+    html += '<table style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px">' +
+      '<tr style="text-align:left;color:var(--muted)"><th style="padding:4px">工具名</th><th style="padding:4px">说明</th></tr>' +
+      d.tool_list.map(t =>
+        `<tr style="border-top:1px solid var(--line)"><td style="padding:4px"><b>${esc(t.name)}</b></td>` +
+        `<td style="padding:4px">${esc(t.description || "—")}</td></tr>`).join("") +
+      '</table>';
+  } else if (d.ok) {
+    html += '<div class="hint">（服务端未返回工具清单，但握手已通过）</div>';
+  }
+  $("exttest_body").innerHTML = html;
+  openModal("m_exttest");
+}
+
+async function saveMcpServers(servers, quiet) {
   try {
     const res = await jput("/api/config", { mcp_servers: servers });
     CFG.config = res.config;
     renderExtList();
     renderCards();
-    toast("外部 MCP 已保存；引用它的工程重启后生效");
+    if (!quiet) toast("外部 MCP 已保存；引用它的工程重启后生效");
   } catch (e) { toast("保存失败: " + e.message); }
 }
 
@@ -484,9 +543,10 @@ function addExtServer() {
     name, transport,
     url: transport === "http" ? addr : "",
     command: transport === "stdio" ? addr : "",
+    description: $("ext_desc").value.trim(),
     enabled: $("ext_enabled").checked,
   }];
-  $("ext_name").value = ""; $("ext_url").value = ""; $("ext_command").value = "";
+  $("ext_name").value = ""; $("ext_url").value = ""; $("ext_command").value = ""; $("ext_desc").value = "";
   saveMcpServers(servers);
 }
 
@@ -629,7 +689,7 @@ function renderCards() {
         <button class="small ghost" onclick="testProject('${esc(p.name)}','mcp')">测 MCP</button>
         <button class="small ghost" onclick="testProject('${esc(p.name)}','rest')">测 REST</button>
         <button class="small ghost" onclick="openLogs('${esc(p.name)}')">日志</button>
-        <button class="small ghost" onclick="openPorts('${esc(p.name)}')">端口</button>
+        <button class="small ghost" onclick="openPorts('${esc(p.name)}')">设置</button>
         <button class="small ghost danger" onclick="deleteProject('${esc(p.name)}')">删除</button>
       </div>
     </div>`;
@@ -733,6 +793,26 @@ function fillContextSelect(sel, current) {
     `<option value="${v}" ${v === (current || "claude-code") ? "selected" : ""}>${label}</option>`).join("");
 }
 
+function genKey(target) {
+  // no lookalikes (0/O, 1/l/I) so a key read off the screen can be typed
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  const a = new Uint8Array(24);
+  crypto.getRandomValues(a);
+  $(target).value = Array.from(a, b => chars[b % chars.length]).join("");
+}
+
+function pickFolder() {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || !api.select_folder) return;  // browser fallback: type the path
+  api.select_folder().then(p => { if (p) $("np_path").value = p; }).catch(() => {});
+}
+
+function initNative() {
+  const api = window.pywebview && window.pywebview.api;
+  if (api && api.select_folder) $("np_browse").style.display = "";
+}
+window.addEventListener("pywebviewready", initNative);
+
 function openAdd() {
   $("np_name").value = "";
   $("np_path").value = "";
@@ -779,7 +859,14 @@ async function testProject(name, kind) {
   toast("测试中…");
   try {
     const d = await jpost("/api/projects/test", { name, kind });
-    toast(`${kind.toUpperCase()} ${d.ok ? "通过" : "有问题"} — ${d.summary}`, 8000);
+    if (kind === "mcp") {
+      // the MCP entry serves the aggregated hub: show the actual tool table
+      // (Serena原名 + 外部前缀名) instead of just a count
+      showToolsModal(`工程「${name}」MCP 入口测试`, d.local || d);
+      if (!d.ok && d.summary) toast(`MCP 有问题 — ${d.summary}`, 8000);
+    } else {
+      toast(`${kind.toUpperCase()} ${d.ok ? "通过" : "有问题"} — ${d.summary}`, 8000);
+    }
   } catch (e) { toast(`测试失败: ${e.message}`); }
 }
 

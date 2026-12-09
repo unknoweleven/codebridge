@@ -32,7 +32,9 @@ class MCPHandler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(payload).encode(), hdrs)
         elif body.get("method") == "tools/list":
             payload = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [
-                {"name": f"tool{i}"} for i in range(17)]}}
+                {"name": f"tool{i}",
+                 "description": f"desc {i}" if i < 3 else None}
+                for i in range(17)]}}
             if self.server.sse:
                 self._send_sse(payload)
             else:
@@ -116,6 +118,13 @@ class TestProbeMcp:
         assert r["tools"] == 17
         assert "17 个工具" in r["summary"]
         assert r["latency_ms"] >= 0
+
+    def test_tool_list_captured_with_descriptions(self, mcp_server):
+        r = probe_mcp("127.0.0.1", mcp_server.server_address[1], KEY)
+        tl = r["tool_list"]
+        assert len(tl) == 17
+        assert tl[0] == {"name": "tool0", "description": "desc 0"}
+        assert tl[16]["description"] == ""  # missing descriptions normalized
 
     def test_sse_response_parsed(self, mcp_server):
         mcp_server.sse = True

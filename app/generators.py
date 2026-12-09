@@ -284,6 +284,13 @@ def hub_enabled(cfg: dict, project: dict) -> bool:
     return bool(project_mcp_sources(cfg, project))
 
 
+def stdio_command(srv: dict) -> list[str]:
+    """Split a stdio source's command string like a shell would, but keep it
+    Windows-safe (no POSIX backslash escapes)."""
+    cmd = shlex.split(srv.get("command") or "", posix=False)
+    return [c.strip('"') for c in cmd]
+
+
 def project_mcp_sources(cfg: dict, project: dict) -> list[dict]:
     """Sources for the project's hub: Serena first (no prefix, tool names
     unchanged), then the project-selected external servers in registry order."""
@@ -299,17 +306,17 @@ def project_mcp_sources(cfg: dict, project: dict) -> list[dict]:
             continue
         transport = (srv.get("transport") or "").strip()
         source = {"name": ref, "namespace": ref}
+        if srv.get("description"):
+            source["description"] = srv["description"]  # for the agent briefing
         if transport == "http":
             source["transport"] = "http"
             source["url"] = (srv.get("url") or "").strip()
             if srv.get("headers"):
                 source["headers"] = srv["headers"]
         else:
-            # split like a shell would (but keep it Windows-safe); uv runs the
-            # command with the configured PyPI mirror so uvx-based servers
-            # survive mainland networks
-            cmd = shlex.split(srv.get("command") or "", posix=False)
-            cmd = [c.strip('"') for c in cmd]
+            # uv runs the command with the configured PyPI mirror so
+            # uvx-based servers survive mainland networks
+            cmd = stdio_command(srv)
             source["transport"] = "stdio"
             source["stdio"] = {
                 "command": cmd[0],
