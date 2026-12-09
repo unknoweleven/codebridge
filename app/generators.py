@@ -259,12 +259,24 @@ SPEC = json.loads(base64.b64decode("{spec_b64}").decode("utf-8"))
 
 from fastmcp import FastMCP
 from fastmcp.server import create_proxy
+from fastmcp.client.transports import StreamableHttpTransport
 
 hub = FastMCP("codebridge-hub")
 
 for src in SPEC["sources"]:
     if src["transport"] == "http":
-        proxy = create_proxy(src["url"])
+        if src.get("insecure_tls"):
+            # self-signed / private-CA upstream: explicit transport with
+            # verification disabled (per-source opt-in, never the default)
+            proxy = create_proxy(StreamableHttpTransport(
+                url=src["url"], headers=src.get("headers") or None,
+                verify=False))
+        elif src.get("headers"):
+            # MCPConfig dict form so auth headers reach the transport
+            proxy = create_proxy({{"mcpServers": {{"default": {{
+                "url": src["url"], "headers": src["headers"]}}}}}})
+        else:
+            proxy = create_proxy(src["url"])
     else:
         proxy = create_proxy({{"mcpServers": {{"default": src["stdio"]}}}})
     hub.mount(proxy, namespace=src["namespace"] or None)
@@ -313,6 +325,8 @@ def project_mcp_sources(cfg: dict, project: dict) -> list[dict]:
             source["url"] = (srv.get("url") or "").strip()
             if srv.get("headers"):
                 source["headers"] = srv["headers"]
+            if srv.get("insecure_tls"):
+                source["insecure_tls"] = True
         else:
             # uv runs the command with the configured PyPI mirror so
             # uvx-based servers survive mainland networks

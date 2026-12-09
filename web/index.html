@@ -141,8 +141,8 @@
     <div class="hint">把其它 MCP server 聚合进工程的工具入口：Serena 工具<b>保持原名</b>，外部工具自动加 <b>名字_</b> 前缀。到工程「设置」里勾选要接入哪些；示例：uvx mcp-server-fetch（Python，用内置 uv 直接跑）、npx -y @modelcontextprotocol/server-everything（Node，需已装 Node）。</div>
     <div id="ext_list"></div>
     <div class="row" style="margin-top:8px">
-      <div><label>名称（即工具前缀）</label><input type="text" id="ext_name" placeholder="fetch"></div>
-      <div><label>类型</label><select id="ext_transport" onchange="$('ext_addr_row').style.display=this.value==='http'?'':'none';$('ext_cmd_row').style.display=this.value==='stdio'?'':'none'">
+      <div><label>名称（即工具前缀，小写字母/数字/下划线）</label><input type="text" id="ext_name" placeholder="fetch" spellcheck="false" oninput="this.value=this.value.replace(/[^a-zA-Z0-9_]/g,'')"></div>
+      <div><label>类型</label><select id="ext_transport" onchange="$('ext_addr_row').style.display=this.value==='http'?'':'none';$('ext_cmd_row').style.display=this.value==='stdio'?'':'none';$('ext_headers_row').style.display=this.value==='http'?'':'none';$('ext_env_row').style.display=this.value==='stdio'?'':'none';$('ext_insecure_row').style.display=this.value==='http'?'':'none'">
         <option value="http">http（远程 URL）</option>
         <option value="stdio">stdio（本地命令）</option>
       </select></div>
@@ -151,11 +151,17 @@
       <input type="text" id="ext_url" placeholder="http://127.0.0.1:9000/mcp"></div>
     <div id="ext_cmd_row" style="display:none"><label>启动命令（子进程）</label>
       <input type="text" id="ext_command" placeholder="uvx mcp-server-fetch"></div>
+    <div id="ext_headers_row"><label>鉴权请求头（每行一条 <b>Name: value</b>，随「测试」和聚合 hub 一起发送）</label>
+      <textarea id="ext_headers" rows="2" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font-size:13px;font-family:inherit;resize:vertical" placeholder="Authorization: Bearer xxx"></textarea></div>
+    <div id="ext_env_row" style="display:none"><label>环境变量（每行一条 <b>KEY=VALUE</b>，传给子进程）</label>
+      <textarea id="ext_env" rows="2" style="width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font-size:13px;font-family:inherit;resize:vertical" placeholder="API_TOKEN=xxx"></textarea></div>
+    <div class="check" id="ext_insecure_row"><input type="checkbox" id="ext_insecure"><span>跳过 HTTPS 证书校验（自签证书 / 内网 CA 用；「测试」和聚合 hub 都会跳过）</span></div>
     <label>用途描述（可选，会写进 Agent 须知，让 agent 知道这组工具是干嘛的）</label>
     <input type="text" id="ext_desc" placeholder="如：时间与时区查询，注意参数是 IANA 时区名">
     <div class="check"><input type="checkbox" id="ext_enabled" checked><span>启用</span></div>
     <div style="margin-top:8px">
-      <button onclick="addExtServer()">添加外部 MCP</button>
+      <button id="ext_add_btn" onclick="addExtServer()">添加外部 MCP</button>
+      <button class="ghost" id="ext_cancel_btn" style="display:none" onclick="cancelEditExt()">取消编辑</button>
       <span class="msg" id="ext_msg"></span>
     </div>
   </details>
@@ -477,17 +483,61 @@ function renderExtList() {
     el.innerHTML = '<div class="hint">尚未配置外部 MCP。添加后到工程「设置」勾选接入。</div>';
     return;
   }
-  el.innerHTML = list.map((s, i) => `
+  const taStyle = "width:100%;margin-top:2px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;font-family:inherit;resize:vertical";
+  el.innerHTML = list.map((s, i) => {
+    const auth = s.transport === "http"
+      ? `<textarea rows="1" style="${taStyle}" placeholder="鉴权请求头，每行 Name: value"
+           onchange="savePairs(${i}, 'headers', this.value, ': ')">${esc(pairsText(s.headers, ": "))}</textarea>`
+      : `<textarea rows="1" style="${taStyle}" placeholder="环境变量，每行 KEY=VALUE"
+           onchange="savePairs(${i}, 'env', this.value, '=')">${esc(pairsText(s.env, "="))}</textarea>`;
+    return `
     <div class="row" style="align-items:center;margin:2px 0">
       <div style="flex:1"><b>${esc(s.name)}</b> <span class="msg">${esc(s.transport === "http" ? (s.url || "") : (s.command || ""))}</span>
         <input type="text" style="margin-top:2px" placeholder="用途描述（写进 Agent 须知）"
-               value="${esc(s.description || "")}" onchange="saveDesc(${i}, this.value)"></div>
+               value="${esc(s.description || "")}" onchange="saveDesc(${i}, this.value)">
+        ${auth}
+        ${s.transport === "http" ? `<label style="display:inline;font-weight:400;margin-top:2px"><input type="checkbox" ${s.insecure_tls ? "checked" : ""} onchange="saveInsecure(${i}, this.checked)"> 跳过 HTTPS 证书校验（自签证书）</label>` : ""}</div>
       <div style="flex:0">
+        <button class="small ghost" onclick="editExt(${i})">编辑</button>
         <button class="small ghost" onclick="testExt('${esc(s.name)}')">测试</button>
         <label style="display:inline;font-weight:400"><input type="checkbox" ${s.enabled !== false ? "checked" : ""} onchange="toggleExt(${i}, this.checked)"> 启用</label>
         <button class="small danger" onclick="delExt(${i})">删除</button>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
+}
+
+function parsePairs(text) {
+  // lines of "Name: value" or "KEY=VALUE" -> object; also accepts ; separated
+  const obj = {};
+  for (const line of (text || "").split(/[\n;]+/)) {
+    const t = line.trim();
+    if (!t) continue;
+    const m = t.match(/^([^:=]+)[:=](.*)$/);
+    if (!m || !m[1].trim() || !m[2].trim()) return null;
+    obj[m[1].trim()] = m[2].trim();
+  }
+  return obj;
+}
+
+function pairsText(obj, sep) {
+  return Object.entries(obj || {}).map(([k, v]) => k + sep + v).join("\n");
+}
+
+async function savePairs(i, key, text, sep) {
+  const parsed = parsePairs(text);
+  if (parsed === null) { toast("格式不对：每行应为 Name: value（或 KEY=VALUE）"); renderExtList(); return; }
+  const s = [...(CFG.config.mcp_servers || [])];
+  s[i] = { ...s[i] };
+  if (Object.keys(parsed).length) s[i][key] = parsed; else delete s[i][key];
+  await saveMcpServers(s, true);
+}
+
+async function saveInsecure(i, on) {
+  const s = [...(CFG.config.mcp_servers || [])];
+  s[i] = { ...s[i] };
+  if (on) s[i].insecure_tls = true; else delete s[i].insecure_tls;
+  await saveMcpServers(s, true);
 }
 
 async function saveDesc(i, value) {
@@ -530,25 +580,99 @@ async function saveMcpServers(servers, quiet) {
     renderExtList();
     renderCards();
     if (!quiet) toast("外部 MCP 已保存；引用它的工程重启后生效");
-  } catch (e) { toast("保存失败: " + e.message); }
+    return true;
+  } catch (e) {
+    // keep the form values AND re-render the list: a failed save must never
+    // look like success (inline textareas/checkboxes would otherwise keep
+    // showing values the backend rejected)
+    toast("保存失败: " + e.message);
+    renderExtList();
+    return false;
+  }
 }
 
-function addExtServer() {
+async function addExtServer() {
   const name = $("ext_name").value.trim();
   if (!name) { toast("先填名称"); return; }
+  // same rule as the backend (MCP tool names must be ASCII): catch it here
+  // with a friendly toast instead of a round-trip 400
+  if (!/^[a-z][a-z0-9_]{0,30}$/.test(name)) {
+    toast("名称只能用小写字母/数字/下划线，且以字母开头（它会成为工具前缀）；中文说明请填「用途描述」");
+    return;
+  }
   const transport = $("ext_transport").value;
   const addr = (transport === "http" ? $("ext_url") : $("ext_command")).value.trim();
   if (!addr) { toast(transport === "http" ? "先填 URL" : "先填启动命令"); return; }
-  const servers = [...(CFG.config.mcp_servers || []), {
-    name, transport,
+  const entry = { name, transport,
     url: transport === "http" ? addr : "",
     command: transport === "stdio" ? addr : "",
     description: $("ext_desc").value.trim(),
-    enabled: $("ext_enabled").checked,
-  }];
-  $("ext_name").value = ""; $("ext_url").value = ""; $("ext_command").value = ""; $("ext_desc").value = "";
-  saveMcpServers(servers);
+    enabled: $("ext_enabled").checked };
+  if (transport === "http") {
+    const h = parsePairs($("ext_headers").value);
+    if (h === null) { toast("鉴权请求头格式不对：每行 Name: value"); return; }
+    if (Object.keys(h).length) entry.headers = h;
+    if ($("ext_insecure").checked) entry.insecure_tls = true;
+  } else {
+    const e = parsePairs($("ext_env").value);
+    if (e === null) { toast("环境变量格式不对：每行 KEY=VALUE"); return; }
+    if (Object.keys(e).length) entry.env = e;
+  }
+  // edit mode: replace in place; add mode: append
+  const servers = [...(CFG.config.mcp_servers || [])];
+  if (editingExt >= 0) {
+    const old = servers[editingExt] || {};
+    if (old.name !== name) {
+      // renaming breaks project references (tools keep the prefix until the
+      // project restarts, so the ref update must be explicit, not silent)
+      const refs = (CFG.config.projects || [])
+        .filter(p => (p.mcp_servers || []).includes(old.name)).length;
+      if (refs > 0) {
+        toast(`「${old.name}」被 ${refs} 个工程引用：请先在工程「设置」里取消勾选，再改名`);
+        return;
+      }
+    }
+    servers[editingExt] = entry;
+  } else {
+    servers.push(entry);
+  }
+  // save FIRST, clear the form only on success: a rejected save used to
+  // wipe the inputs and leave an empty list, looking like nothing happened
+  const saved = await saveMcpServers(servers);
+  if (saved) resetExtForm();
 }
+
+let editingExt = -1;
+
+function resetExtForm() {
+  editingExt = -1;
+  $("ext_name").value = ""; $("ext_url").value = ""; $("ext_command").value = "";
+  $("ext_desc").value = ""; $("ext_headers").value = ""; $("ext_env").value = "";
+  $("ext_insecure").checked = false; $("ext_enabled").checked = true;
+  $("ext_add_btn").textContent = "添加外部 MCP";
+  $("ext_cancel_btn").style.display = "none";
+}
+
+function editExt(i) {
+  const s = (CFG.config.mcp_servers || [])[i];
+  if (!s) return;
+  editingExt = i;
+  $("ext_name").value = s.name || "";
+  $("ext_transport").value = s.transport || "http";
+  $("ext_transport").dispatchEvent(new Event("change"));  // toggle rows
+  $("ext_url").value = s.url || "";
+  $("ext_command").value = s.command || "";
+  $("ext_desc").value = s.description || "";
+  $("ext_headers").value = pairsText(s.headers, ": ");
+  $("ext_env").value = pairsText(s.env, "=");
+  $("ext_insecure").checked = !!s.insecure_tls;
+  $("ext_enabled").checked = s.enabled !== false;
+  $("ext_add_btn").textContent = "保存修改";
+  $("ext_cancel_btn").style.display = "";
+  $("ext_name").focus();
+}
+
+function cancelEditExt() { resetExtForm(); }
 
 function toggleExt(i, on) {
   const s = [...(CFG.config.mcp_servers || [])];

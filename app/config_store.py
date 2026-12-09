@@ -69,37 +69,55 @@ def validate_mcp_servers(cfg: dict) -> list[str]:
     for srv in cfg.get("mcp_servers") or []:
         name = (srv.get("name") or "").strip()
         if not name:
-            errors.append("an MCP server has no name")
+            errors.append("有一个 MCP server 缺少名称")
             continue
         if not MCP_NAME_RE.match(name):
             errors.append(
-                f"MCP server name '{name}' must be lowercase letters/digits/_ "
-                "and start with a letter (it becomes the tool prefix)")
+                f"MCP server 名称 '{name}' 不合法:只能用小写字母/数字/下划线，"
+                "且以字母开头（它会成为工具前缀）；中文说明请填「用途描述」")
         if name in seen:
-            errors.append(f"duplicate MCP server name: {name}")
+            errors.append(f"MCP server 名称重复: {name}")
         seen.add(name)
         transport = (srv.get("transport") or "").strip()
         if transport not in ("http", "stdio"):
-            errors.append(f"MCP server '{name}': transport must be 'http' or 'stdio'")
+            errors.append(f"MCP server '{name}': 类型必须是 http 或 stdio")
         elif transport == "http" and not (srv.get("url") or "").strip():
-            errors.append(f"MCP server '{name}': http transport needs a URL")
+            errors.append(f"MCP server '{name}': http 类型需要填 URL")
         elif transport == "stdio" and not (srv.get("command") or "").strip():
-            errors.append(f"MCP server '{name}': stdio transport needs a command")
+            errors.append(f"MCP server '{name}': stdio 类型需要填启动命令")
         desc = srv.get("description")
         if desc is not None:
             if not isinstance(desc, str):
-                errors.append(f"MCP server '{name}': description must be text")
+                errors.append(f"MCP server '{name}': 用途描述必须是文本")
             elif len(desc) > 500:
-                errors.append(f"MCP server '{name}': description too long (max 500)")
+                errors.append(f"MCP server '{name}': 用途描述太长（最多 500 字）")
+        # auth material: http sources carry request headers, stdio sources
+        # carry child-process env vars -- both must be flat string maps
+        for key in ("headers", "env"):
+            v = srv.get(key)
+            if v is None:
+                continue
+            if (not isinstance(v, dict)
+                    or not all(isinstance(k, str) and isinstance(x, str)
+                               for k, x in v.items())):
+                errors.append(
+                    f"MCP server '{name}': {key} 必须是「每行一条」的键值对"
+                    f"（headers 每行 Name: value，env 每行 KEY=VALUE）")
+        # TLS opt-out for self-signed / private-CA http sources: must be a
+        # boolean if present (never silently truthy-falsy)
+        if "insecure_tls" in srv and not isinstance(srv["insecure_tls"], bool):
+            errors.append(
+                f"MCP server '{name}': insecure_tls 必须是 true/false"
+                "（跳过 HTTPS 证书校验，仅用于自签证书的 http 源）")
         defined[name] = srv
     # project-level selections must reference known, enabled servers
     for proj in cfg.get("projects") or []:
         pname = proj.get("name") or "?"
         for ref in proj.get("mcp_servers") or []:
             if ref not in defined:
-                errors.append(f"{pname}: references unknown MCP server '{ref}'")
+                errors.append(f"工程 {pname}: 引用了不存在的外部 MCP '{ref}'")
             elif not defined[ref].get("enabled", True):
-                errors.append(f"{pname}: references disabled MCP server '{ref}'")
+                errors.append(f"工程 {pname}: 引用的外部 MCP '{ref}' 已停用")
     return errors
 
 

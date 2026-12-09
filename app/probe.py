@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import queue
+import ssl
 import subprocess
 import threading
 import time
@@ -53,10 +54,10 @@ def _parse_rpc(raw: bytes):
 
 
 def _request(method: str, url: str, headers: dict, body: bytes | None = None,
-             timeout: float = 10.0):
+             timeout: float = 10.0, context: ssl.SSLContext | None = None):
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     t0 = time.monotonic()
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
         ms = (time.monotonic() - t0) * 1000
         return resp.status, resp.headers, resp.read(), ms
 
@@ -90,14 +91,18 @@ def _tool_list(tl: list, cap: int = 300) -> list[dict]:
 
 
 def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0,
-                  extra_headers: dict | None = None) -> dict:
+                  extra_headers: dict | None = None,
+                  verify_tls: bool = True) -> dict:
     """Full MCP handshake: initialize -> initialized -> tools/list.
     Works for any Streamable-HTTP MCP entry (local gateway or public tunnel).
-    Returns {ok, summary, ...} usable directly as an API answer."""
+    verify_tls=False accepts self-signed / private-CA certificates (the same
+    per-source opt-in the hub uses). Returns {ok, summary, ...} usable
+    directly as an API answer."""
+    context = None if verify_tls else ssl._create_unverified_context()
     try:
         status, hdrs, raw, ms = _request(
             "POST", url, _auth_headers(api_key, extra=extra_headers, url=url),
-            json.dumps(INITIALIZE_BODY).encode(), timeout)
+            json.dumps(INITIALIZE_BODY).encode(), timeout, context=context)
     except urllib.error.HTTPError as e:
         return {"ok": False, "kind": "mcp", "status": e.code,
                 "error": f"HTTP {e.code}(握手被拒,检查 api_key)"}
@@ -116,13 +121,19 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0,
     tools = None
     tool_list = None
     try:
+        # extra_headers (e.g. an external source's auth) must ride along on
+        # EVERY request: servers that enforce auth per-request reject the
+        # bare tools/list and the inventory would silently disappear
         follow = _auth_headers(api_key, url=url, extra={
             "mcp-protocol-version": "2024-11-05",
+            **(extra_headers or {}),
             **({"mcp-session-id": session} if session else {})})
         _request("POST", url, follow,
-                 json.dumps(INITIALIZED_NOTIF).encode(), timeout)
+                 json.dumps(INITIALIZED_NOTIF).encode(), timeout,
+                 context=context)
         _, _, raw2, _ = _request(
-            "POST", url, follow, json.dumps(TOOLS_LIST_BODY).encode(), timeout)
+            "POST", url, follow, json.dumps(TOOLS_LIST_BODY).encode(), timeout,
+            context=context)
         msg2 = _parse_rpc(raw2)
         if isinstance(msg2, dict):
             tl = (msg2.get("result") or {}).get("tools")

@@ -51,27 +51,33 @@ class TestMcpServerValidation:
 
     def test_duplicate_names_rejected(self):
         cfg = make_cfg([ext_http("dup"), ext_stdio("dup")])
-        assert any("duplicate MCP server name: dup" in e for e in validate(cfg))
+        assert any("名称重复: dup" in e for e in validate(cfg))
 
     def test_bad_name_rejected(self):
         cfg = make_cfg([ext_http("Bad-Name")])
-        assert any("must be lowercase" in e for e in validate(cfg))
+        assert any("不合法" in e for e in validate(cfg))
+
+    def test_chinese_name_rejected_with_hint(self):
+        cfg = make_cfg([ext_http("时间工具")])
+        errs = validate(cfg)
+        assert any("不合法" in e and "工具前缀" in e for e in errs)
+        assert any("用途描述" in e for e in errs)  # tells users where Chinese goes
 
     def test_http_requires_url(self):
         cfg = make_cfg([{"name": "x", "transport": "http", "url": "", "enabled": True}])
-        assert any("needs a URL" in e for e in validate(cfg))
+        assert any("需要填 URL" in e for e in validate(cfg))
 
     def test_stdio_requires_command(self):
         cfg = make_cfg([{"name": "x", "transport": "stdio", "command": "", "enabled": True}])
-        assert any("needs a command" in e for e in validate(cfg))
+        assert any("需要填启动命令" in e for e in validate(cfg))
 
     def test_project_reference_unknown_rejected(self):
         cfg = make_cfg([ext_http()], project_mcp=["ghost"])
-        assert any("unknown MCP server 'ghost'" in e for e in validate(cfg))
+        assert any("不存在的外部 MCP 'ghost'" in e for e in validate(cfg))
 
     def test_project_reference_disabled_rejected(self):
         cfg = make_cfg([ext_http(enabled=False)], project_mcp=["fetch"])
-        assert any("disabled MCP server 'fetch'" in e for e in validate(cfg))
+        assert any("已停用" in e and "fetch" in e for e in validate(cfg))
 
 
 class TestHubGeneration:

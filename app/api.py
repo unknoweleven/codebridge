@@ -145,11 +145,11 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         old = store.load()
         name = model.name.strip()
         if not name:
-            raise HTTPException(400, "name is required")
+            raise HTTPException(400, "工程名称必填")
         if any(p["name"] == name for p in old["projects"]):
-            raise HTTPException(409, f"project name already exists: {name}")
+            raise HTTPException(409, f"工程名称已存在: {name}")
         if not model.path.strip():
-            raise HTTPException(400, "path is required")
+            raise HTTPException(400, "工程路径必填")
         project = {
             "name": name,
             "path": model.path.strip(),
@@ -180,7 +180,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         old = store.load()
         target = next((p for p in old["projects"] if p["name"] == model.name), None)
         if target is None:
-            raise HTTPException(404, f"project not found: {model.name}")
+            raise HTTPException(404, f"工程不存在: {model.name}")
         if model.path is not None:
             target["path"] = model.path.strip()
         if model.enabled is not None:
@@ -219,7 +219,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def delete_project(model: NameModel) -> dict:
         old = store.load()
         if not any(p["name"] == model.name for p in old["projects"]):
-            raise HTTPException(404, f"project not found: {model.name}")
+            raise HTTPException(404, f"工程不存在: {model.name}")
         manager.stop_project(model.name)
         new = store.save({**old, "projects": [p for p in old["projects"] if p["name"] != model.name]})
         manager._sync_tunnel(new)
@@ -230,7 +230,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         cfg = store.load()
         project = next((p for p in cfg["projects"] if p["name"] == model.name), None)
         if project is None:
-            raise HTTPException(404, f"project not found: {model.name}")
+            raise HTTPException(404, f"工程不存在: {model.name}")
         manager.start_project_async(cfg, project)   # background: never block
         return {"status": manager.status()}
 
@@ -238,7 +238,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def stop_project(model: NameModel) -> dict:
         cfg = store.load()
         if not any(p["name"] == model.name for p in cfg["projects"]):
-            raise HTTPException(404, f"project not found: {model.name}")
+            raise HTTPException(404, f"工程不存在: {model.name}")
         manager.stop_project(model.name)
         return {"status": manager.status()}
 
@@ -246,7 +246,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def start_all() -> dict:
         cfg = store.load()
         if not cfg["projects"]:
-            raise HTTPException(400, "no projects configured")
+            raise HTTPException(400, "还没有配置任何工程")
         manager.start_all_async(cfg)   # background: never block
         return {"status": manager.status()}
 
@@ -255,9 +255,9 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         cfg = store.load()
         project = next((p for p in cfg["projects"] if p["name"] == model.name), None)
         if project is None:
-            raise HTTPException(404, f"project not found: {model.name}")
+            raise HTTPException(404, f"工程不存在: {model.name}")
         if model.kind not in ("mcp", "rest"):
-            raise HTTPException(400, "kind must be 'mcp' or 'rest'")
+            raise HTTPException(400, "测试类型必须是 mcp 或 rest")
         key = project.get("api_key", "")
         ep = generators.project_endpoints(cfg, project, manager.zrok_public_urls())
         local_url = (f"http://127.0.0.1:{project['ports']['gw_mcp']}/mcp"
@@ -297,12 +297,13 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         srv = next((s for s in (cfg.get("mcp_servers") or [])
                     if s.get("name") == model.name), None)
         if srv is None:
-            raise HTTPException(404, f"unknown MCP server: {model.name}")
+            raise HTTPException(404, f"未知的外部 MCP: {model.name}")
         transport = (srv.get("transport") or "").strip()
         if transport == "http":
             result = probe_mod.probe_mcp_url(
                 (srv.get("url") or "").strip(), api_key="", timeout=15,
-                extra_headers=srv.get("headers") or None)
+                extra_headers=srv.get("headers") or None,
+                verify_tls=not bool(srv.get("insecure_tls")))
         else:
             cmd = generators.stdio_command(srv)
             # uv runs with the configured PyPI mirror so uvx-based servers
@@ -335,7 +336,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         cfg = store.load()
         project = next((p for p in cfg["projects"] if p["name"] == name), None)
         if project is None:
-            raise HTTPException(404, "unknown project")
+            raise HTTPException(404, "工程不存在")
         endpoints = generators.project_endpoints(
             cfg, project, zrok_urls=manager.zrok_public_urls())
         enriched = dict(project,
@@ -346,7 +347,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def logs(project: str, comp: str) -> dict:
         if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest",
                         "gateway"):
-            raise HTTPException(404, "unknown component")
+            raise HTTPException(404, "未知组件")
         if comp == "gateway":
             acc = query_access(limit=200, project=project)
             lines = []
@@ -520,7 +521,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def block_ip(model: NameModel) -> dict:
         ip = model.name.strip()
         if not ip:
-            raise HTTPException(400, "ip is required")
+            raise HTTPException(400, "缺少 IP")
         cfg = store.load()
         blocked = cfg["security"].setdefault("blocked_ips", [])
         if ip not in blocked:

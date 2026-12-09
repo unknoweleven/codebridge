@@ -61,9 +61,14 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 除了 Serena 自带的工具,还可以把**任意其它 MCP server** 接进来,让同一个 agent 同时使用:
 
 1. 界面「外部 MCP」面板 → 添加一个 MCP server:
-   - **HTTP 型**:填 URL(如 `http://127.0.0.1:8511/mcp`,可带 headers)
+   - **HTTP 型**:填 URL(如 `http://127.0.0.1:8511/mcp`)
    - **stdio 型**:填启动命令(如 `uvx mcp-server-time --local-timezone Asia/Shanghai`;
      `uvx` 开箱即用,`npx` 系需自行安装 Node.js)
+   - **需要鉴权的外部源**:HTTP 型填「鉴权请求头」(每行一条 `Name: value`,如
+     `Authorization: Bearer xxx`);stdio 型填「环境变量」(每行 `KEY=VALUE`,
+     传给子进程)。**「测试」按钮和聚合 hub 都会带上它们**
+   - **自签证书的内网 HTTPS 源**:勾选「跳过 HTTPS 证书校验」,
+     「测试」和聚合 hub 都会跳过证书校验(逐源开关,默认仍严格校验)
 2. 在工程的「设置」里勾选要接入的源 → 该工程的聚合 hub 自动带上它们
 3. 命名规则:**Serena 工具保持原名**(`find_symbol` 等),外部工具自动加 `名字_` 前缀
    (如注册名 `time` 的工具变成 `time_get_current_time`),不会互相冲突
