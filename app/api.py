@@ -458,7 +458,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 if (s.get("transport") or "").strip() == "http":
                     r = probe_mod.probe_mcp_url((s.get("url") or "").strip(),
                                                 api_key="", timeout=5,
-                                                extra_headers=s.get("headers") or None)
+                                                extra_headers=s.get("headers") or None,
+                                                verify_tls=not bool(s.get("insecure_tls")))
                     ok = bool(r.get("ok"))
                 else:
                     cmd = generators.stdio_command(s)

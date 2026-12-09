@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,21 @@ from app.config_store import ConfigStore, validate  # noqa: E402
 from app.generators import project_mcp_sources, stdio_command  # noqa: E402
 
 FAKE_STDIO = Path(__file__).resolve().parent / "fake_stdio_mcp.py"
+
+
+def _tls_server():
+    """Real https server with the repo's test-only self-signed certificate."""
+    from tests.test_probe import KEY, MCPHandler
+    from http.server import ThreadingHTTPServer
+    import ssl
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), MCPHandler)
+    srv.require_key, srv.sse = True, False
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(Path(__file__).resolve().parent / "selfsigned_cert.pem",
+                        Path(__file__).resolve().parent / "selfsigned_key.pem")
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, KEY
 
 
 def _base_cfg(servers, project_refs=None):
@@ -146,22 +162,8 @@ class TestProbeSelfSignedTls:
     """probe_mcp_url against a REAL https server with a self-signed cert
     (tests/selfsigned_cert.pem, CN=localhost, test-only material)."""
 
-    def _server(self):
-        from tests.test_probe import KEY, MCPHandler
-        from http.server import ThreadingHTTPServer
-        import ssl
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), MCPHandler)
-        srv.require_key, srv.sse = True, False
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        base = Path(__file__).resolve().parent
-        ctx.load_cert_chain(base / "selfsigned_cert.pem",
-                            base / "selfsigned_key.pem")
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        return srv, KEY
-
     def test_default_verification_fails(self):
-        srv, _ = self._server()
+        srv, _ = _tls_server()
         try:
             r = probe_mod.probe_mcp_url(
                 f"https://localhost:{srv.server_address[1]}/mcp", "", timeout=10,
@@ -171,7 +173,7 @@ class TestProbeSelfSignedTls:
             srv.shutdown()
 
     def test_verify_tls_false_shows_inventory(self):
-        srv, key = self._server()
+        srv, key = _tls_server()
         try:
             r = probe_mod.probe_mcp_url(
                 f"https://localhost:{srv.server_address[1]}/mcp", "", timeout=10,
@@ -179,6 +181,17 @@ class TestProbeSelfSignedTls:
                 verify_tls=False)
             assert r["ok"] is True
             assert r["tools"] == 17
+        finally:
+            srv.shutdown()
+
+    def test_ssl_failure_message_is_actionable(self):
+        srv, key = _tls_server()
+        try:
+            r = probe_mod.probe_mcp_url(
+                f"https://localhost:{srv.server_address[1]}/mcp", "", timeout=10,
+                extra_headers={"Authorization": f"Bearer {key}"})
+            assert r["ok"] is False
+            assert "跳过 HTTPS 证书校验" in r["error"]
         finally:
             srv.shutdown()
 
@@ -411,6 +424,29 @@ class TestEnvcheckReachability:
         item = self._reach_item(client)
         assert item and item["ok"] is False
 
+    def test_envcheck_respects_insecure_tls(self, client):
+        """A self-signed source WITH the skip switch must count as reachable
+        in envcheck (the health bar uses the same per-source opt-in)."""
+        srv, key = _tls_server()
+        try:
+            self._put(client, [{"name": "vault", "transport": "http",
+                                "url": f"https://localhost:{srv.server_address[1]}/mcp",
+                                "headers": {"Authorization": f"Bearer {key}"},
+                                "insecure_tls": True, "enabled": True}])
+            item = self._reach_item(client)
+            assert item and item["ok"] is True, item
+            # control: same server WITHOUT the switch -> unreachable
+            from app.api import _reach_cache
+            _reach_cache.clear()
+            self._put(client, [{"name": "vault", "transport": "http",
+                                "url": f"https://localhost:{srv.server_address[1]}/mcp",
+                                "headers": {"Authorization": f"Bearer {key}"},
+                                "enabled": True}])
+            item = self._reach_item(client)
+            assert item and item["ok"] is False, item
+        finally:
+            srv.shutdown()
+
     def test_results_cached_within_ttl(self, client, monkeypatch):
         self._put(client, [{"name": "fetch", "transport": "http",
                             "url": "http://x/mcp", "enabled": True}])
@@ -424,3 +460,142 @@ class TestEnvcheckReachability:
         self._reach_item(client)
         self._reach_item(client)
         assert len(calls) == 1  # second read within TTL must not re-probe
+class _HoldOpenHandler(BaseHTTPRequestHandler):
+    """Mimics gateway products (e.g. MCP gateways) that answer initialize as
+    SSE and then KEEP the stream open instead of closing/terminating it."""
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if body.get("method") == "initialize":
+            payload = {"jsonrpc": "2.0", "id": 1, "result": {
+                "protocolVersion": "2024-11-05", "capabilities": {},
+                "serverInfo": {"name": "gw-hold", "version": "1.0"}}}
+            data = f"event: message\ndata: {json.dumps(payload)}\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("mcp-session-id", "sess-hold")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+            self.wfile.flush()
+            time.sleep(30)  # never terminates within the test's lifetime
+        elif body.get("method") == "tools/list":
+            payload = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+                {"name": f"tool{i}"} for i in range(17)]}}
+            data = f"event: message\ndata: {json.dumps(payload)}\n\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(data):x}\r\n".encode() + data
+                             + b"\r\n0\r\n\r\n")
+            self.wfile.flush()
+        else:
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+
+    def log_message(self, *a):
+        pass
+
+
+class _RedirectHandler(BaseHTTPRequestHandler):
+    """Mimics strict servers that 308-redirect a trailing-slash URL."""
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/mcp/":
+            self.send_response(308)
+            self.send_header("Location", "/mcp")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if body.get("method") == "initialize":
+            self._json({"jsonrpc": "2.0", "id": 1, "result": {
+                "protocolVersion": "2024-11-05", "capabilities": {},
+                "serverInfo": {"name": "ibm-gw", "version": "1.0"}}},
+                {"mcp-session-id": "sess-r"})
+        elif body.get("method") == "tools/list":
+            self._json({"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+                {"name": f"gw{i}"} for i in range(9)]}})
+        else:
+            self._json({"jsonrpc": "2.0", "id": 0, "result": {}})
+
+    def _json(self, payload, extra=None):
+        data = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+class TestProbeGatewayBehaviors:
+    """Real-world gateway behaviors seen with user-registered external MCP
+    sources: a held-open SSE stream and a 308 redirect on a trailing slash.
+    Both used to fail ('timed out' / 'HTTP 308 握手被拒') while real MCP
+    clients worked fine against the same servers."""
+
+    @staticmethod
+    def _run(srv, url, **kw):
+        try:
+            return probe_mod.probe_mcp_url(url, "", timeout=5, **kw)
+        finally:
+            srv.shutdown()
+
+    def test_sse_stream_held_open(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _HoldOpenHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        t0 = time.monotonic()
+        r = self._run(srv, f"http://127.0.0.1:{srv.server_address[1]}/mcp")
+        # must succeed BEFORE the timeout by reading one complete event
+        assert time.monotonic() - t0 < 4.5, "probe stalled until timeout"
+        assert r["ok"] is True, r
+        assert r["server"]["name"] == "gw-hold"
+        assert r["tools"] == 17
+
+    def test_redirect_308_followed(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        r = self._run(srv, f"http://127.0.0.1:{srv.server_address[1]}/mcp/")
+        assert r["ok"] is True, r
+        assert r["server"]["name"] == "ibm-gw"
+        assert r["tools"] == 9
+
+    def test_401_error_includes_server_detail(self):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        srv.bad_auth = True
+        orig = _RedirectHandler.do_POST
+
+        def do_POST(self):
+            if self.server.bad_auth and self.headers.get(
+                    "Authorization") != "Bearer right":
+                data = b'{"detail":"unauthorized: bad token"}'
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            orig(self)
+
+        _RedirectHandler.do_POST = do_POST
+        try:
+            r = probe_mod.probe_mcp_url(
+                f"http://127.0.0.1:{srv.server_address[1]}/mcp", "wrong",
+                timeout=5)
+        finally:
+            srv.shutdown()
+        assert r["ok"] is False and r["status"] == 401
+        assert "服务器返回" in r["error"] and "unauthorized" in r["error"]

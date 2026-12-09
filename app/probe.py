@@ -62,6 +62,70 @@ def _request(method: str, url: str, headers: dict, body: bytes | None = None,
         return resp.status, resp.headers, resp.read(), ms
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Disable urllib's auto-redirect: it would turn a redirected POST into a
+    GET (301/302/303) or fail outright (307/308). MCP clients keep the method,
+    so the probe re-issues the request itself (see _rpc_post)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # forces an HTTPError for every redirect
+
+
+def _read_message(resp, deadline: float):
+    """Read from resp until ONE complete JSON-RPC message parses (plain JSON
+    or an SSE data: event). Never waits for EOF: gateways commonly keep the
+    SSE stream OPEN after answering, and read() would stall until timeout."""
+    buf = b""
+    while len(buf) < 1_000_000 and time.monotonic() < deadline:
+        try:
+            chunk = resp.read1(4096)
+        except Exception:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        msg = _parse_rpc(buf)
+        if isinstance(msg, dict) and ("result" in msg or "error" in msg):
+            return msg
+    return _parse_rpc(buf)
+
+
+def _rpc_post(url: str, headers: dict, body: dict, timeout: float,
+              context: ssl.SSLContext | None = None):
+    """POST one JSON-RPC request. Returns (status, resp_headers, message,
+    error_detail, ms); message is the parsed JSON-RPC message or None when
+    the server answered with a non-JSON-RPC error (error_detail then carries
+    the server's own response body). Follows redirects keeping method+body."""
+    data = json.dumps(body).encode()
+    handlers = [_NoRedirect()]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    opener = urllib.request.build_opener(*handlers)
+    for _hop in range(3):
+        req = urllib.request.Request(url, data=data, method="POST", headers=headers)
+        t0 = time.monotonic()
+        try:
+            resp = opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            ms = (time.monotonic() - t0) * 1000
+            if e.code in (301, 302, 303, 307, 308):
+                loc = e.headers.get("Location")
+                if loc:
+                    url = urllib.parse.urljoin(url, loc)
+                    continue
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace").strip()[:200]
+            except Exception:
+                pass
+            return e.code, e.headers, None, detail, round(ms)
+        ms = (time.monotonic() - t0) * 1000
+        with resp:
+            msg = _read_message(resp, t0 + timeout)
+            return resp.status, resp.headers, msg, "", round(ms)
+    return 0, {}, None, "too many redirects", 0
+
+
 def _auth_headers(api_key: str, extra: dict | None = None, url: str = "") -> dict:
     h = {"Content-Type": "application/json",
          "Accept": "application/json, text/event-stream"}
@@ -100,22 +164,32 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0,
     directly as an API answer."""
     context = None if verify_tls else ssl._create_unverified_context()
     try:
-        status, hdrs, raw, ms = _request(
-            "POST", url, _auth_headers(api_key, extra=extra_headers, url=url),
-            json.dumps(INITIALIZE_BODY).encode(), timeout, context=context)
-    except urllib.error.HTTPError as e:
-        return {"ok": False, "kind": "mcp", "status": e.code,
-                "error": f"HTTP {e.code}(握手被拒,检查 api_key)"}
+        status, hdrs, msg, detail, ms = _rpc_post(
+            url, _auth_headers(api_key, extra=extra_headers, url=url),
+            INITIALIZE_BODY, timeout, context)
     except Exception as e:
+        msg = str(e)
+        if "CERTIFICATE_VERIFY_FAILED" in msg:
+            # make the fix discoverable: this exact error is why the per-source
+            # 「跳过 HTTPS 证书校验」 switch exists
+            return {"ok": False, "kind": "mcp", "status": 0,
+                    "error": "HTTPS 证书校验失败（自签证书或内网 CA？"
+                             "请在「外部 MCP」该源上勾选「跳过 HTTPS 证书校验」）"}
         return {"ok": False, "kind": "mcp", "status": 0,
                 "error": f"连不上: {e}"}
-    if status != 200:
+    if msg is None or not isinstance(msg, dict) or "result" not in msg:
+        if status == 200:
+            err = "握手响应里没有 JSON-RPC result(返回了别的内容?)"
+        elif status in (301, 302, 303, 307, 308):
+            err = f"HTTP {status}(服务器要求重定向)"
+        elif status == 401 or status == 403:
+            err = f"HTTP {status}(握手被拒,检查 api_key)"
+        else:
+            err = f"HTTP {status}(握手未通过)"
+        if detail:
+            err += f" | 服务器返回: {detail}"
         return {"ok": False, "kind": "mcp", "status": status,
-                "error": f"HTTP {status}"}
-    msg = _parse_rpc(raw)
-    if not isinstance(msg, dict) or "result" not in msg:
-        return {"ok": False, "kind": "mcp", "status": status,
-                "error": "握手响应里没有 JSON-RPC result"}
+                "error": err}
     server = (msg.get("result") or {}).get("serverInfo") or {}
     session = hdrs.get("mcp-session-id") or ""
     tools = None
@@ -128,13 +202,9 @@ def probe_mcp_url(url: str, api_key: str, timeout: float = 10.0,
             "mcp-protocol-version": "2024-11-05",
             **(extra_headers or {}),
             **({"mcp-session-id": session} if session else {})})
-        _request("POST", url, follow,
-                 json.dumps(INITIALIZED_NOTIF).encode(), timeout,
-                 context=context)
-        _, _, raw2, _ = _request(
-            "POST", url, follow, json.dumps(TOOLS_LIST_BODY).encode(), timeout,
-            context=context)
-        msg2 = _parse_rpc(raw2)
+        _rpc_post(url, follow, INITIALIZED_NOTIF, timeout, context)
+        _, _, msg2, _, _ = _rpc_post(url, follow, TOOLS_LIST_BODY, timeout,
+                                     context)
         if isinstance(msg2, dict):
             tl = (msg2.get("result") or {}).get("tools")
             if isinstance(tl, list):
