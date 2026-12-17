@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -392,6 +393,17 @@ def hub_command(cfg: dict, project: dict) -> tuple[list[str], dict]:
     script = str(hub_script_path(project))
     prefix = hub_prefix()
     if prefix:
-        env = {"PYTHONPATH": str(paths.bundled("hub_pkg"))}
+        # hub_pkg is a pip --target tree, so pywin32's .pth never runs and
+        # its subdirs (win32 extensions, win32/lib pure modules like
+        # pywintypes.py) must be added explicitly -- newer `mcp` imports
+        # pywintypes/win32api at module import time on Windows. The
+        # pywintypesXX.dll itself is found via the pywin32_system32
+        # namespace package inside hub_pkg, no PATH change needed.
+        pp = [str(paths.bundled("hub_pkg"))]
+        for sub in ("win32", "win32/lib"):
+            d = Path(paths.bundled(f"hub_pkg/{sub}"))
+            if d.exists():
+                pp.append(str(d))
+        env = {"PYTHONPATH": os.pathsep.join(pp)}
         return [*prefix, script], env
     return [*uv_prefix(), "--with", "fastmcp", "python", script], uv_env(cfg)

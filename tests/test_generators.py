@@ -1,3 +1,4 @@
+import os
 import sys
 
 import pytest
@@ -249,6 +250,40 @@ class TestPortableRuntime:
         (bundled / "serena_pkg" / "serena").mkdir()
         project = make_cfg(projects=1)["projects"][0]
         assert "tool" in generators.serena_command(project)
+
+
+class TestHubEnvPywin32:
+    """Regression: hub_pkg is a pip --target tree where pywin32's .pth never
+    runs; newer `mcp` imports pywintypes/win32api at import time on Windows,
+    so the hub env PYTHONPATH must include hub_pkg/win32 and hub_pkg/win32/lib
+    (the DLL is found via the pywin32_system32 namespace package)."""
+
+    def test_hub_env_includes_pywin32_dirs_when_present(self, tmp_path, monkeypatch):
+        (tmp_path / "bundled" / "hub_pkg" / "win32" / "lib").mkdir(parents=True)
+        (tmp_path / "bundled" / "runtime").mkdir(parents=True)
+        exe = "python.exe" if sys.platform == "win32" else "bin/python"
+        (tmp_path / "bundled" / "runtime" / exe).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "bundled" / "runtime" / exe).write_text("", encoding="utf-8")
+        monkeypatch.setattr(generators.paths, "bundled",
+                            lambda name: str(tmp_path / "bundled" / name))
+        cfg = make_cfg(projects=1)
+        project = cfg["projects"][0]
+        _, env = generators.hub_command(cfg, project)
+        parts = env["PYTHONPATH"].split(os.pathsep)
+        assert str(tmp_path / "bundled" / "hub_pkg") in parts
+        assert str(tmp_path / "bundled" / "hub_pkg" / "win32") in parts
+        assert str(tmp_path / "bundled" / "hub_pkg" / "win32" / "lib") in parts
+
+    def test_hub_env_without_pywin32_dirs_still_works(self, tmp_path, monkeypatch):
+        (tmp_path / "bundled" / "hub_pkg").mkdir(parents=True)
+        exe = "python.exe" if sys.platform == "win32" else "bin/python"
+        (tmp_path / "bundled" / "runtime" / exe).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "bundled" / "runtime" / exe).write_text("", encoding="utf-8")
+        monkeypatch.setattr(generators.paths, "bundled",
+                            lambda name: str(tmp_path / "bundled" / name))
+        cfg = make_cfg(projects=1)
+        _, env = generators.hub_command(cfg, cfg["projects"][0])
+        assert env["PYTHONPATH"] == str(tmp_path / "bundled" / "hub_pkg")
 
 
 class TestParseShareUrl:

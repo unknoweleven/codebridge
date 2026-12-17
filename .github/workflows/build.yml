@@ -57,6 +57,13 @@ jobs:
             if (-not (Test-Path $f)) { throw "zip is missing $f" }
           }
           Write-Host "zip structure OK"
+          # Smoke-test the bundled hub deps the way the app runs them
+          # (pip --target tree, .pth never processed) -- catches missing
+          # transitive deps such as pywin32 for the new mcp on Windows.
+          $env:PYTHONPATH = "$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg;$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg\win32;$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg\win32\lib"
+          & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import fastmcp, mcp.server.stdio, pywintypes, win32api; print('hub_pkg import OK')"
+          if ($LASTEXITCODE -ne 0) { throw "bundled hub_pkg import smoke test failed" }
+          Remove-Item Env:\PYTHONPATH
 
       - name: Upload artifact (Actions page)
         uses: actions/upload-artifact@v4

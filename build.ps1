@@ -8,6 +8,7 @@ $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
 $ZrokVersion = "2.0.11"
 $FastmcpVersion = "4.2.7"
+$Pywin32Version = "312"
 
 if (-not (Test-Path .venv)) { python -m venv .venv }
 .\.venv\Scripts\pip install -q -r requirements.txt pyinstaller
@@ -94,7 +95,7 @@ if (-not (Test-Path bundled\serena_pkg\serena)) {
 if (-not (Test-Path bundled\hub_pkg\fastmcp)) {
     Write-Host "Pre-installing fastmcp into bundled\hub_pkg (external MCP aggregation hub) ..."
     if (Test-Path bundled\hub_pkg) { Remove-Item -Recurse -Force bundled\hub_pkg }
-    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\hub_pkg "fastmcp==$FastmcpVersion"
+    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\hub_pkg "fastmcp==$FastmcpVersion" "pywin32==$Pywin32Version"
     if ($LASTEXITCODE -ne 0) { throw "fastmcp pre-install failed" }
     if (-not (Test-Path bundled\hub_pkg\fastmcp)) { throw "fastmcp pre-install failed (fastmcp package dir missing)" }
 }
