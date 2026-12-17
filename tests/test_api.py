@@ -77,6 +77,9 @@ class FakeManager:
     def logs(self, name, comp):
         return [f"log {name} {comp}"]
 
+    def sync_oauth(self, project_name):
+        self._log("sync_oauth", name=project_name)
+
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
@@ -407,3 +410,60 @@ class TestSerenaContextEndpoint:
         assert r.json()["projects"][0]["serena_context"] == "agent"
         cfg = client.get("/api/config").json()["config"]
         assert cfg["projects"][0]["serena_context"] == "agent"
+
+
+class TestOauthDefaultClient:
+    def _mk(self, client):
+        r = client.post("/api/projects", json=sample_body())
+        assert r.status_code in (200, 201), r.text
+
+    def test_default_client_autocreated_and_visible(self, client):
+        self._mk(client)
+        r = client.get("/api/projects/projA/oauth")
+        assert r.status_code == 200
+        body = r.json()
+        d = body["default"]
+        assert d["client_id"].startswith("codebridge-default")
+        assert len(d["client_secret"]) >= 20
+        # default client must NOT appear in the regular clients table
+        assert all(c["client_id"] != d["client_id"] for c in body["clients"])
+        # second GET returns the identical pair (persisted, not re-minted)
+        again = client.get("/api/projects/projA/oauth").json()["default"]
+        assert again["client_id"] == d["client_id"]
+        assert again["client_secret"] == d["client_secret"]
+        # persisted to yaml with the default flag
+        cfg = client.get("/api/config").json()["config"]
+        clients = cfg["projects"][0]["oauth"]["clients"]
+        assert any(c.get("default") and c["client_id"] == d["client_id"]
+                   for c in clients)
+        assert any(c["client_secret"] == d["client_secret"] for c in clients)
+
+    def test_rotate_default_secret(self, client):
+        self._mk(client)
+        old = client.get("/api/projects/projA/oauth").json()["default"]
+        r = client.post("/api/projects/projA/oauth/default/rotate")
+        assert r.status_code == 200
+        new = r.json()
+        assert new["client_id"] == old["client_id"]
+        assert new["client_secret"] != old["client_secret"]
+        assert len(new["client_secret"]) >= 20
+        persisted = client.get("/api/projects/projA/oauth").json()["default"]
+        assert persisted["client_secret"] == new["client_secret"]
+
+    def test_default_client_cannot_be_deleted(self, client):
+        self._mk(client)
+        d = client.get("/api/projects/projA/oauth").json()["default"]
+        r = client.delete(f"/api/projects/projA/oauth/clients/{d['client_id']}")
+        assert r.status_code == 400
+        # still there afterwards
+        assert client.get("/api/projects/projA/oauth").json()["default"][
+            "client_id"] == d["client_id"]
+
+    def test_manual_add_upsert_still_works(self, client):
+        self._mk(client)
+        r = client.post("/api/projects/projA/oauth/clients",
+                        json={"client_id": "gemini-phone",
+                              "client_secret": "s3cret", "name": "手机"})
+        assert r.status_code == 200
+        body = client.get("/api/projects/projA/oauth").json()
+        assert [c["client_id"] for c in body["clients"]] == ["gemini-phone"]

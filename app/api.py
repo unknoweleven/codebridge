@@ -305,14 +305,36 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     def get_oauth(name: str) -> dict:
         project = _oauth_project_or_404(name)
         oauth = project.get("oauth") or {}
+        default_client = next(
+            (c for c in oauth.get("clients") or [] if c.get("default")), None)
+        if default_client is None:
+            import secrets as _secrets
+            existing = {c.get("client_id")
+                        for c in oauth.get("clients") or []}
+            cid = "codebridge-default"
+            while cid in existing:
+                cid = "codebridge-default-" + _secrets.token_hex(2)
+            default_client = {"client_id": cid,
+                              "client_secret": _secrets.token_urlsafe(24),
+                              "name": "默认客户端",
+                              "kind": "manual",
+                              "default": True,
+                              "created": time.strftime("%Y-%m-%d %H:%M")}
+            store.upsert_oauth_client(name, default_client)
+            manager.sync_oauth(name)
         clients = []
         for c in oauth.get("clients") or []:
+            if c.get("default"):
+                continue
             clients.append({"client_id": c.get("client_id", ""),
                             "name": c.get("name", ""),
                             "kind": c.get("kind", "manual"),
                             "created": c.get("created", ""),
                             "linked": bool(c.get("refresh_hashes"))})
         return {"pairing_code": oauth.get("pairing_code") or "",
+                "default": {"client_id": default_client.get("client_id", ""),
+                            "client_secret": default_client.get("client_secret", ""),
+                            "name": default_client.get("name", "")},
                 "clients": clients,
                 "running": manager.status()["projects"].get(
                     name, {}).get("gateway", False)}
@@ -335,10 +357,30 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
 
     @router.delete("/projects/{name}/oauth/clients/{client_id}")
     def remove_oauth_client(name: str, client_id: str) -> dict:
-        _oauth_project_or_404(name)
+        project = _oauth_project_or_404(name)
+        if any(c.get("default") and c.get("client_id") == client_id
+               for c in (project.get("oauth") or {}).get("clients") or []):
+            raise HTTPException(400, "默认客户端不能吊销,需要时用「换一个 secret」作废旧凭据")
         removed = store.remove_oauth_client(name, client_id)
         manager.sync_oauth(name)
         return {"ok": True, "removed": removed}
+
+    @router.post("/projects/{name}/oauth/default/rotate")
+    def rotate_default_client(name: str) -> dict:
+        import secrets as _secrets
+        project = _oauth_project_or_404(name)
+        oauth = project.get("oauth") or {}
+        target = next(
+            (c for c in oauth.get("clients") or [] if c.get("default")), None)
+        if target is None:
+            target = {"client_id": "codebridge-default", "name": "默认客户端",
+                      "kind": "manual", "default": True}
+        target = dict(target)
+        target["client_secret"] = _secrets.token_urlsafe(24)
+        store.upsert_oauth_client(name, target)
+        manager.sync_oauth(name)
+        return {"client_id": target["client_id"],
+                "client_secret": target["client_secret"]}
 
     @router.post("/projects/{name}/oauth/pairing")
     def rotate_pairing(name: str) -> dict:

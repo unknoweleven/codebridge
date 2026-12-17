@@ -96,6 +96,9 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 安全设计:同意页必须输配对码(防止公网上的陌生人自授权);签名密钥由工程 api_key 派生
 (更换 api_key = 该工程所有 OAuth token 立即失效);客户端吊销即时生效。
 
+- **默认客户端**:设置弹窗直接显示一对开箱即用的 `client_id` / `client_secret`
+  (`codebridge-default` / 随机 secret),可复制、可一键换新(旧 secret 立即失效),
+  供手动填写或脚本 agent 使用;不想用可以无视它,走 DCR 即可
 - **旧功能不受影响**:api_key 的 `Authorization: Bearer <api_key>` 与 `X-API-Key` 用法照旧,
   两者可并存;OAuth 仅在 MCP 入口(9201/gw_mcp)启用,REST 入口不变
 - **注意**:Gemini 连接需要工程开启公网隧道(zrok/frp);frp 使用自定义 https 域名时,

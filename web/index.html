@@ -241,6 +241,19 @@
         <button class="small ghost" style="flex:none;align-self:center"
                 onclick="rotatePairing()">生成/换新</button>
       </div>
+            <div style="margin-top:10px">
+        <label style="font-weight:600">默认客户端(开箱即用,可直接填到任何客户端)</label>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <input type="text" id="pt_def_id" readonly style="flex:1;min-width:150px" placeholder="client_id">
+          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <input type="text" id="pt_def_secret" readonly style="flex:1;min-width:150px" placeholder="client_secret">
+          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
+          <button class="small ghost" style="flex:none" onclick="rotateOauthDefault()">换一个 secret</button>
+        </div>
+        <div class="hint">这对手动填 client_id / client_secret 的客户端或脚本 agent 使用;Gemini 走自动注册(DCR)时不需要它。换 secret 后旧凭据立即失效。</div>
+      </div>
       <div id="pt_oauth_clients" style="margin-top:8px"></div>
       <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
         <input type="text" id="pt_oc_name" placeholder="备注名（如 手机的 Gemini）" style="flex:1;min-width:120px">
@@ -1087,6 +1100,9 @@ async function loadOauth(name) {
   try {
     const d = await jget(`/api/projects/${encodeURIComponent(name)}/oauth`);
     $("pt_pairing").value = d.pairing_code || "";
+    const def = d.default || {};
+    $("pt_def_id").value = def.client_id || "";
+    $("pt_def_secret").value = def.client_secret || "";
     renderOauthClients(name, d.clients || []);
   } catch (e) { $("pt_oauth_clients").innerHTML = `<span class="msg">加载失败：${esc(String(e))}</span>`; }
 }
@@ -1111,6 +1127,17 @@ async function rotatePairing() {
     const d = await jpost(`/api/projects/${encodeURIComponent(project)}/oauth/pairing`, {});
     $("pt_pairing").value = d.pairing_code || "";
     toast("配对码已更新");
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function rotateOauthDefault() {
+  const { project } = currentPorts;
+  if (!confirm("换一个新的 client_secret?旧 secret 立即失效,已填到其它客户端的地方需要重新填。")) return;
+  try {
+    const d = await jpost(`/api/projects/${encodeURIComponent(project)}/oauth/default/rotate`, {});
+    $("pt_def_id").value = d.client_id || "";
+    $("pt_def_secret").value = d.client_secret || "";
+    toast("client_secret 已换新,旧凭据立即失效");
   } catch (e) { toast("失败: " + e.message); }
 }
 
