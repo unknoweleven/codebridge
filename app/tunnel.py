@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import urllib.parse
 import sys
 
 from . import paths
@@ -12,6 +13,18 @@ URL_RE = re.compile(r"https://[^\s:,\"']+")
 ZROK_HOST_RE = re.compile(r"\b([a-zA-Z0-9][a-zA-Z0-9.-]*\.(?:shares\.)?zrok\.io)\b")
 
 
+def _is_bare_frontend(url: str) -> bool:
+    """A share frontend endpoint is scheme://host[/] with NO path/query.
+    Access-log lines from the tunnel carry full request URLs (e.g. the
+    OAuth /authorize round-trip with client redirect_uris inside) -- those
+    must never be mistaken for the share URL."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return False
+    return parts.path in ("", "/") and not parts.query and not parts.fragment
+
+
 def parse_share_url(text: str) -> str:
     match = FRONTEND_ENDPOINT_RE.search(text)
     if match:
@@ -19,7 +32,7 @@ def parse_share_url(text: str) -> str:
     for line in reversed(text.splitlines()):
         if "frontend" in line.lower() or "share" in line.lower() or "url" in line.lower():
             match = URL_RE.search(line)
-            if match:
+            if match and _is_bare_frontend(match.group(0)):
                 return match.group(0)
             match = ZROK_HOST_RE.search(line)
             if match:

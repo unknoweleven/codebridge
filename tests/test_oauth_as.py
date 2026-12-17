@@ -293,6 +293,66 @@ class TestAuthorizeFlow:
                           {"Content-Type": "application/x-www-form-urlencoded"})
         assert st1 == 200 and st2 == 400
 
+    def test_browser_consent_hidden_q_field(self, env):
+        """Exact-browser flow: GET the consent page, then POST ONLY the hidden
+        q field + pairing (the form action URL carries no query)."""
+        client = self._dcr(env)
+        verifier = "d" * 64
+        q = urllib.parse.urlencode({
+            "response_type": "code", "client_id": client["client_id"],
+            "redirect_uri": REDIRECT, "state": "browser-st",
+            "scope": "mcp", "code_challenge": _b64url_challenge(verifier),
+            "code_challenge_method": "S256"})
+        st, _, body = _http("GET", f"{env['base']}/authorize?{q}",
+                            headers={"Host": "public.example.com"})
+        html = body.decode()
+        m = urllib.parse.parse_qs  # noqa: F841
+        import re as _re
+        hidden = _re.search(r'name="q" value="([^"]*)"', html)
+        assert hidden, "consent page must carry the hidden q field"
+        q_val = html_unescape = hidden.group(1).replace("&amp;", "&")
+
+        # exactly what a browser sends: action URL without query
+        st, hs, body = _http(
+            "POST", f"{env['base']}/authorize",
+            _form({"q": q_val, "pairing": PAIRING.lower()}),  # lowercase OK now
+            {"Content-Type": "application/x-www-form-urlencoded",
+             "Host": "public.example.com"})
+        assert st == 302, f"browser-path consent failed: {body[:200]}"
+        loc = hs.get("Location") or hs.get("location")
+        frag = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(loc).query))
+        assert frag["state"] == "browser-st"
+        code = frag["code"]
+
+        st, _, body = _http(
+            "POST", f"{env['base']}/token",
+            _form({"grant_type": "authorization_code", "code": code,
+                   "code_verifier": verifier, "client_id": client["client_id"],
+                   "client_secret": client["client_secret"],
+                   "redirect_uri": REDIRECT}),
+            {"Content-Type": "application/x-www-form-urlencoded"})
+        assert st == 200, body
+
+    def test_browser_path_wrong_pairing_shows_error_page(self, env):
+        client = self._dcr(env)
+        q = urllib.parse.urlencode({
+            "response_type": "code", "client_id": client["client_id"],
+            "redirect_uri": REDIRECT, "state": "s2",
+            "scope": "mcp", "code_challenge": _b64url_challenge("v" * 50),
+            "code_challenge_method": "S256"})
+        st, _, body = _http("GET", f"{env['base']}/authorize?{q}")
+        import re as _re
+        q_val = _re.search(r'name="q" value="([^"]*)"',
+                           body.decode()).group(1).replace("&amp;", "&")
+        st, _, body = _http(
+            "POST", f"{env['base']}/authorize",
+            _form({"q": q_val, "pairing": "0000-0000"}),
+            {"Content-Type": "application/x-www-form-urlencoded"})
+        assert st == 200
+        text = body.decode()
+        assert "配对码不正确" in text
+        assert 'name="q" value="' in text  # page still carries q for retry
+
     def test_wrong_client_secret_rejected(self, env):
         client = self._dcr(env)
         st, _, body = _http(

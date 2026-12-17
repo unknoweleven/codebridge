@@ -276,6 +276,31 @@ class TestParseShareUrl:
         from app.tunnel import parse_share_url
         assert parse_share_url("[ERROR] environment not enabled") == ""
 
+    def test_access_log_with_oauth_redirect_never_poisons_share_url(self):
+        """Regression: the OAuth /authorize round-trip goes through the
+        tunnel and zrok access logs carry the client's redirect_uri
+        (googleusercontent) with decoded params -- that URL used to be
+        picked as the share URL and leaked into the UI and the briefing."""
+        from app.tunnel import parse_share_url
+        text = (
+            'frontendEndpoints:"https://ng8lbojwqhit.shares.zrok.io"\n'
+            '{"level":"INFO","msg":"access","url":"/authorize?response_type=code'
+            '&client_id=codebridge-default'
+            '&redirect_uri=https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-67fa'
+            '&scope=mcp&resource=https://ng8lbojwqhit.shares.zrok.io&code_challenge=abc"}\n'
+        )
+        assert parse_share_url(text) == "https://ng8lbojwqhit.shares.zrok.io"
+
+    def test_access_log_with_query_url_yields_bare_host(self):
+        from app.tunnel import parse_share_url
+        text = 'share request url https://ng8lbojwqhit.shares.zrok.io/mcp?sessionid=xyz ok'
+        assert parse_share_url(text) == "https://ng8lbojwqhit.shares.zrok.io"
+
+    def test_request_path_url_rejected(self):
+        from app.tunnel import parse_share_url
+        text = 'share url https://myname.example.com/r/user_bound_custom ready'
+        assert parse_share_url(text) == ""
+
 
 class TestSerenaAdvanced:
     def test_defaults_add_no_extra_flags(self):

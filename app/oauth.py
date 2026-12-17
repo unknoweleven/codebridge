@@ -252,9 +252,9 @@ def _authorize_redirect(state: OAuthState, params: dict, host: str,
             not params.get("code_challenge"):
         return _json_response(400, {"error": "invalid_request",
                                     "error_description": "PKCE S256 required"})
-    pairing = (form.get("pairing") or "").strip()
+    pairing = (form.get("pairing") or "").strip().upper().replace(" ", "")
     if not pairing or not state.pairing_code or \
-            not hmac.compare_digest(pairing, state.pairing_code):
+            not hmac.compare_digest(pairing, state.pairing_code.upper()):
         return _consent_page(base, {"project": state.project,
                                     "client": state.clients[cid].get("name") or cid,
                                     **params}, "配对码不正确")
@@ -395,6 +395,12 @@ def handle_request(state: OAuthState, method: str, path: str, query: str,
                     .get("name") or params["client_id"], **params}
             return _consent_page(base, page)
         form = _parse_form(body)
+        q = form.pop("q", "")
+        if q:
+            # browser form POST: the original /authorize query string rides
+            # in the hidden "q" field (the URL itself carries no query)
+            params = {k: v[0] for k, v in
+                      urllib.parse.parse_qs(q, keep_blank_values=True).items()}
         params.update({k: v for k, v in form.items()
                        if k != "pairing" and v})
         return _authorize_redirect(state, params, host, scheme, form)
