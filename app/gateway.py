@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from .paths import base_dir, resource_dir
+from . import oauth as oauth_mod
 
 PROXY_V2_SIG = b"\r\n\r\n\x00\r\nQUIT\n"
 DB_PATH = base_dir() / "access.db"
@@ -112,11 +113,13 @@ def clear_access_log() -> None:
 
 class Gateway:
     def __init__(self, listen_port: int, target_port: int, blocked_ips: Optional[set] = None,
-                 project: str = "", api_key: str = "") -> None:
+                 project: str = "", api_key: str = "",
+                 oauth_state: Optional[oauth_mod.OAuthState] = None) -> None:
         self.listen_port = listen_port
         self.target_port = target_port
         self.project = project
         self.api_key = api_key
+        self.oauth_state = oauth_state
         self.blocked: set[str] = blocked_ips if blocked_ips is not None else set()
         self.running = False
         self.error: str = ""
@@ -249,8 +252,14 @@ class Gateway:
         if not self.api_key:
             return True
         auth = headers.get("authorization", "")
-        if auth.lower().startswith("bearer ") and hmac.compare_digest(auth[7:].strip(), self.api_key):
-            return True
+        if auth.lower().startswith("bearer "):
+            presented = auth[7:].strip()
+            # OAuth access token (issued by the built-in authorization server)?
+            if self.oauth_state is not None and \
+                    self.oauth_state.validate_access_token(presented):
+                return True
+            if hmac.compare_digest(presented, self.api_key):
+                return True
         xkey = headers.get("x-api-key", "")
         return bool(xkey) and hmac.compare_digest(xkey.strip(), self.api_key)
 
@@ -418,10 +427,41 @@ class Gateway:
             client_writer.close()
             return
 
+        target_reader = target_writer = None
+        target_url = request_line.split(" ")[1] if request_line else ""
+        path = target_url.split("?")[0]
+        query = target_url.split("?", 1)[1] if "?" in target_url else ""
+
+        # built-in authorization server: served BEFORE the api_key check
+        # (discovery/authorize/token are pre-auth by design; the consent page
+        # is gated by the pairing code instead)
+        if self.oauth_state is not None and method in ("GET", "POST"):
+            served = oauth_mod.handle_request(
+                self.oauth_state, method, path, query, headers, bytes(body))
+            if served is not None:
+                head, resp_body = served
+                try:
+                    client_writer.write(head.encode() + resp_body)
+                    await client_writer.drain()
+                except (ConnectionError, OSError):
+                    pass
+                client_writer.close()
+                _record(self.project, ip, request_line, head.split(" ")[1],
+                        bytes_in, len(resp_body),
+                        int((time.time() - started) * 1000), False)
+                return
+
         if method != "OPTIONS" and not self._authorized(headers):
+            www = "WWW-Authenticate: Bearer\r\n"
+            if self.oauth_state is not None and headers.get("host"):
+                scheme = oauth_mod._scheme(headers, headers["host"])
+                rm = (f'{scheme}://{headers["host"]}'
+                      "/.well-known/oauth-protected-resource")
+                www = (f'WWW-Authenticate: Bearer '
+                       f'resource_metadata="{rm}"\r\n')
             try:
                 client_writer.write(self._plain_response(
-                    "HTTP/1.1 401 Unauthorized", "WWW-Authenticate: Bearer\r\n"))
+                    "HTTP/1.1 401 Unauthorized", www))
                 await client_writer.drain()
             except (ConnectionError, OSError):
                 pass
@@ -431,7 +471,6 @@ class Gateway:
             return
 
         target_reader = target_writer = None
-        path = request_line.split(" ")[1].split("?")[0] if request_line else ""
         if method == "GET" and path.rstrip("/") == "/docs":
             await self._serve_docs(client_writer, ip, request_line, bytes_in, started)
             return

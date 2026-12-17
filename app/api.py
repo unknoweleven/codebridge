@@ -33,6 +33,12 @@ class NameModel(BaseModel):
     name: str
 
 
+class OAuthClientModel(BaseModel):
+    client_id: str
+    client_secret: str = ""
+    name: str = ""
+
+
 class TestModel(BaseModel):
     name: str
     kind: str  # "mcp" | "rest"
@@ -87,6 +93,13 @@ def _str_or_list(value) -> list[str]:
 
 def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     router = APIRouter(prefix="/api")
+
+    def _oauth_project_or_404(name: str) -> dict:
+        cfg = store.load()
+        project = next((p for p in cfg["projects"] if p["name"] == name), None)
+        if project is None:
+            raise HTTPException(404, f"工程不存在: {name}")
+        return project
 
     def project_list(cfg: dict) -> list[dict]:
         status = manager.status()["projects"]
@@ -287,6 +300,54 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             summary += f";公网隧道:异常({remote['error']})"
         return {"kind": model.kind, "local": local, "remote": remote,
                 "ok": ok, "summary": summary}
+
+    @router.get("/projects/{name}/oauth")
+    def get_oauth(name: str) -> dict:
+        project = _oauth_project_or_404(name)
+        oauth = project.get("oauth") or {}
+        clients = []
+        for c in oauth.get("clients") or []:
+            clients.append({"client_id": c.get("client_id", ""),
+                            "name": c.get("name", ""),
+                            "kind": c.get("kind", "manual"),
+                            "created": c.get("created", ""),
+                            "linked": bool(c.get("refresh_hashes"))})
+        return {"pairing_code": oauth.get("pairing_code") or "",
+                "clients": clients,
+                "running": manager.status()["projects"].get(
+                    name, {}).get("gateway", False)}
+
+    @router.post("/projects/{name}/oauth/clients")
+    def add_oauth_client(name: str, model: OAuthClientModel) -> dict:
+        project = _oauth_project_or_404(name)
+        cid = model.client_id.strip()
+        from .config_store import OAUTH_CLIENT_ID_RE
+        if not OAUTH_CLIENT_ID_RE.match(cid):
+            raise HTTPException(400, "client_id 不合法:4~64 位字母/数字/下划线/连字符")
+        client = {"client_id": cid,
+                  "client_secret": (model.client_secret or "").strip(),
+                  "name": (model.name or "").strip()[:60],
+                  "kind": "manual",
+                  "created": time.strftime("%Y-%m-%d %H:%M")}
+        store.upsert_oauth_client(name, client)
+        manager.sync_oauth(name)
+        return {"ok": True}
+
+    @router.delete("/projects/{name}/oauth/clients/{client_id}")
+    def remove_oauth_client(name: str, client_id: str) -> dict:
+        _oauth_project_or_404(name)
+        removed = store.remove_oauth_client(name, client_id)
+        manager.sync_oauth(name)
+        return {"ok": True, "removed": removed}
+
+    @router.post("/projects/{name}/oauth/pairing")
+    def rotate_pairing(name: str) -> dict:
+        _oauth_project_or_404(name)
+        import secrets as _secrets
+        code = "-".join(_secrets.token_hex(2) for _ in range(2)).upper()
+        store.set_pairing_code(name, code)
+        manager.sync_oauth(name)
+        return {"pairing_code": code}
 
     @router.post("/mcp_servers/test")
     def test_mcp_server(model: TestServerModel) -> dict:

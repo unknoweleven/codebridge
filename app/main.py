@@ -53,7 +53,7 @@ def main() -> None:
     args = parser.parse_args()
 
     store = ConfigStore()
-    manager = ProcessManager()
+    manager = ProcessManager(store)
     # bring the tunnel up at boot (before the server accepts requests):
     # previously shares/frpc only started when a config save triggered
     # reconcile, so after an app restart the tunnel stayed dead and public

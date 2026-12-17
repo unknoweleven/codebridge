@@ -144,6 +144,7 @@ def validate(cfg: dict) -> list[str]:
     if frp.get("enabled") and zrok.get("enabled"):
         errors.append("frp and zrok tunnels are both enabled; enable only one")
     errors += validate_mcp_servers(cfg)
+    errors += validate_oauth(cfg)
     seen_local: dict[int, str] = {cfg["ports"]["app"]: "app"}
     seen_remote: dict[int, str] = {}
     names: set[str] = set()
@@ -221,6 +222,7 @@ def _migrate(data: dict) -> dict:
             proj.setdefault("enabled", True)
             proj.setdefault("api_key", "")
             proj.setdefault("mcp_servers", [])
+            proj.setdefault("oauth", {"pairing_code": "", "clients": []})
             if not proj.get("serena_context"):
                 proj["serena_context"] = DEFAULT_SERENA_CONTEXT
             for key, default in serena_advanced_defaults().items():
@@ -271,6 +273,80 @@ class ConfigStore:
                 encoding="utf-8",
             )
             return merged
+
+    def _mutate_oauth(self, project: str, fn) -> dict:
+        """Read-modify-write one project's oauth block under the store lock."""
+        with self._lock:
+            data = (yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
+                    or {}) if CONFIG_FILE.exists() else {}
+            merged = _migrate(_merge(DEFAULTS, data))
+            target = next((p for p in merged["projects"]
+                           if p.get("name") == project), None)
+            if target is None:
+                raise KeyError(project)
+            result = fn(target.setdefault("oauth", {"pairing_code": "",
+                                                    "clients": []}), merged)
+            CONFIG_FILE.write_text(
+                yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            return result
+
+    def upsert_oauth_client(self, project: str, client: dict) -> None:
+        def fn(oauth: dict, _merged: dict) -> None:
+            clients = oauth.setdefault("clients", [])
+            for i, c in enumerate(clients):
+                if c.get("client_id") == client.get("client_id"):
+                    clients[i] = dict(client)
+                    return
+            clients.append(dict(client))
+        self._mutate_oauth(project, fn)
+
+    def remove_oauth_client(self, project: str, client_id: str) -> bool:
+        removed = []
+
+        def fn(oauth: dict, _merged: dict) -> None:
+            clients = oauth.setdefault("clients", [])
+            keep = [c for c in clients if c.get("client_id") != client_id]
+            removed.append(len(keep) < len(clients))
+            oauth["clients"] = keep
+        self._mutate_oauth(project, fn)
+        return bool(removed and removed[0])
+
+    def set_pairing_code(self, project: str, code: str) -> None:
+        def fn(oauth: dict, _merged: dict) -> None:
+            oauth["pairing_code"] = code
+        self._mutate_oauth(project, fn)
+
+
+OAUTH_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def validate_oauth(cfg: dict) -> list[str]:
+    """Validate per-project oauth blocks (client table + pairing code)."""
+    errors: list[str] = []
+    for proj in cfg.get("projects") or []:
+        name = proj.get("name") or "?"
+        oauth = proj.get("oauth")
+        if oauth is None:
+            continue
+        if not isinstance(oauth, dict):
+            errors.append(f"工程 {name}: oauth 必须是对象")
+            continue
+        seen: set[str] = set()
+        for c in oauth.get("clients") or []:
+            cid = str(c.get("client_id") or "")
+            if not OAUTH_CLIENT_ID_RE.match(cid):
+                errors.append(
+                    f"工程 {name}: OAuth client_id '{cid}' 不合法"
+                    "(4~64 位字母/数字/下划线/连字符)")
+            if cid in seen:
+                errors.append(f"工程 {name}: OAuth client_id 重复: {cid}")
+            seen.add(cid)
+        pc = oauth.get("pairing_code")
+        if pc not in ("", None) and not str(pc).strip():
+            errors.append(f"工程 {name}: 配对码不能是纯空白")
+    return errors
 
 
 def slugify(name: str) -> str:

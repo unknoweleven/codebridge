@@ -17,6 +17,7 @@ from typing import Optional
 from . import generators, paths
 from .config_store import slugify
 from .gateway import Gateway
+from . import oauth as oauth_mod
 from .serena_yml import sync_serena_project_config
 from .tunnel import parse_share_url
 
@@ -216,7 +217,8 @@ class ManagedProcess:
 
 
 class ProcessManager:
-    def __init__(self) -> None:
+    def __init__(self, store=None) -> None:
+        self.store = store  # ConfigStore, used to persist OAuth clients
         self._procs: dict[str, ManagedProcess] = {}
         self._gateways: dict[str, Gateway] = {}
         self.blocked_ips: set[str] = set()
@@ -393,12 +395,16 @@ class ProcessManager:
             old = self._gateways.get(key)
             if old:
                 old.stop()
+            # built-in authorization server lives on the MCP entry only
+            state = (self._build_oauth_state(project)
+                     if kind == "mcp" else None)
             gw = Gateway(
                 listen_port=listen_port,
                 target_port=target_port,
                 blocked_ips=self.blocked_ips,
                 project=name,
                 api_key=project.get("api_key", ""),
+                oauth_state=state,
             )
             gw.start()
             self._gateways[key] = gw
@@ -406,6 +412,57 @@ class ProcessManager:
                 proc = self._procs.get(f"{name}:serena")
                 if proc:
                     proc.log(f"[codebridge] gateway {kind}: {gw.error or 'failed to start'}")
+
+    def _build_oauth_state(self, project: dict) -> oauth_mod.OAuthState:
+        """Fresh per-project OAuth state (called at gateway start and on
+        every settings change via sync_oauth)."""
+        name = project["name"]
+        state = oauth_mod.OAuthState(name, project.get("api_key", ""))
+        state.load_config(project.get("oauth") or {})
+        state.on_register = (lambda client, _n=name:
+                             self._persist_oauth_client(_n, client))
+        state.on_persist_refresh = (
+            lambda cid, hashes, _n=name:
+            self._persist_refresh_hashes(_n, cid, hashes))
+        return state
+
+    def _persist_oauth_client(self, project: str, client: dict) -> None:
+        if self.store is not None:
+            try:
+                self.store.upsert_oauth_client(project, client)
+            except Exception:
+                pass
+
+    def _persist_refresh_hashes(self, project: str, client_id: str,
+                                hashes: list) -> None:
+        if self.store is None:
+            return
+        try:
+            cfg = self.store.load()
+            proj = next((p for p in cfg["projects"]
+                         if p.get("name") == project), None)
+            client = next((c for c in (proj.get("oauth", {})
+                                       .get("clients") or [])
+                           if c.get("client_id") == client_id), None)
+            if client is not None:
+                client["refresh_hashes"] = hashes
+                self.store.upsert_oauth_client(project, client)
+        except Exception:
+            pass
+
+    def sync_oauth(self, project_name: str) -> None:
+        """Rebuild the OAuth state of a RUNNING mcp gateway after the
+        settings changed (client added/removed, pairing code rotated,
+        api_key changed)."""
+        key = f"{project_name}:mcp"
+        gw = self._gateways.get(key)
+        if gw is None:
+            return
+        cfg = self.store.load() if self.store else {}
+        proj = next((p for p in cfg.get("projects", [])
+                     if p.get("name") == project_name), None)
+        if proj is not None:
+            gw.oauth_state = self._build_oauth_state(proj)
 
     def _sync_frpc(self, cfg: dict) -> None:
         with self._lock:

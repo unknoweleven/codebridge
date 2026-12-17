@@ -78,6 +78,31 @@ zrok: 远程 agent → https://<token>.share.zrok.io → zrok2 share → 访问�
 实现:每工程一个自动生成并托管的 [FastMCP](https://github.com/jlowin/fastmcp) 聚合进程,
 代理(mount)Serena 与已勾选的外部源;注册表变化自动热重启受影响的运行中工程。
 
+### 内置 OAuth 2.1 授权服务器(v0.6.33+,Gemini Apps 等)
+
+除了工程 api_key(Bearer),MCP 公网入口现在还内置了一个**标准 OAuth 2.1 授权服务器**,
+让只支持 OAuth 的客户端(如 **Gemini 应用「自定义应用」**)也能接入:
+
+1. 设置弹窗 →「OAuth 客户端」→ 点「生成配对码」(形如 `XXXX-XXXX`,可随时换新)
+2. 在 Gemini(或任意 OAuth 客户端)填入该工程的 MCP 公网 URL → 客户端自动完成
+   发现(`/.well-known/oauth-authorization-server` / `oauth-protected-resource`)与
+   **动态注册(DCR)**,注册出的客户端会出现在 CodeBridge 的客户端表里
+3. 浏览器弹出**中文同意页**,输入配对码确认 → 授权码 + PKCE(S256)换取 token → 连接成功
+4. 客户端可随时在表里**吊销**(存量 token 立即失效);refresh token 不轮换(Google 要求),
+   配置里只存哈希
+
+支持:发现元数据(RFC 8414/9728 + 401 `resource_metadata` 指针)、DCR、
+授权码+PKCE、refresh_token、client_credentials(脚本型 agent)。
+安全设计:同意页必须输配对码(防止公网上的陌生人自授权);签名密钥由工程 api_key 派生
+(更换 api_key = 该工程所有 OAuth token 立即失效);客户端吊销即时生效。
+
+- **旧功能不受影响**:api_key 的 `Authorization: Bearer <api_key>` 与 `X-API-Key` 用法照旧,
+  两者可并存;OAuth 仅在 MCP 入口(9201/gw_mcp)启用,REST 入口不变
+- **注意**:Gemini 连接需要工程开启公网隧道(zrok/frp);frp 使用自定义 https 域名时,
+  发现元数据的 issuer 可能被判定为 http(边缘情况,如遇问题反馈)
+- 授权码存内存,应用重启后进行中的授权流程需重新走一次同意页;已授权客户端凭 refresh token
+  无需重新授权
+
 ### 隧道 provider 二选一
 
 | | frp | zrok |

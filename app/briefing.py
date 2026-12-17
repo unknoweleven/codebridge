@@ -106,6 +106,17 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
         add("")
         add("⚠️ 本文档包含明文密钥:只发给你的 agent,不要公开张贴;泄露后请在 CodeBridge 界面更换 api_key。")
         add("")
+        add("**OAuth 方式接入(仅 MCP 入口)**:本入口内置 OAuth 2.1 授权服务器,"
+            "支持动态客户端注册(DCR)与授权码 + PKCE(S256),适合 Gemini Apps 等"
+            "只支持 OAuth 的客户端 ——")
+        add("")
+        add("```")
+        add("发现:  GET  /.well-known/oauth-authorization-server")
+        add("注册:  POST /register   (DCR,自动获得 client_id/client_secret)")
+        add("授权:  GET  /authorize   (浏览器要求输入 CodeBridge 设置中显示的配对码)")
+        add("换票:  POST /token       (authorization_code / refresh_token / client_credentials)")
+        add("```")
+        add("")
         mcp_url = endpoints.get("mcp") or ""
         if mcp_url:
             add("自测可用(复制整行执行;开始干活前先跑一遍确认钥匙与地址都对):")
