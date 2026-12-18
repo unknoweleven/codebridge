@@ -192,6 +192,16 @@ Python 运行时和全部依赖 → 输出 **`CodeBridge-portable.zip`**。
 
 最终用户拿到 zip 后解压运行 `CodeBridge.exe` 即可,**无需安装 Python、uv、frp、zrok 或任何依赖**。
 
+## 升级(增量补丁)
+
+已装好的 CodeBridge 升级不用重新下载 180MB 完整包:
+
+- **界面内**:设置 → 软件更新 → 检查更新 → 一键升级。应用自动退出、应用补丁并重启,配置/入口/密钥全部保留。
+- Release 附件里的 `CodeBridge-patch-<旧版>-to-<新版>.zip` 是增量补丁(只含变化的文件),`CodeBridge-manifest-<版本>.json` 是该版本全部文件的哈希清单;补丁按清单校验本地文件后才应用,发现安装目录被改动会中止并提示下载完整包。
+- 含 Python 运行时更新的版本无法在线升级(补丁会提示),此时到 Release 页面下载完整 zip 覆盖即可。
+
+补丁由 CI 自动生成:构建时对 dist 树做 SHA256 清单,与上一版 Release 的清单对比,只打包新增/变更文件(实现见 `packaging/make_patch.py`,应用逻辑在 `app/updater.py` + `packaging/update_helper.py`)。
+
 ## 杀毒软件报毒说明
 
 - `frpc.exe` 是隧道工具,常被部分杀软判定为 `HackTool/Riskware`,对工具类别的

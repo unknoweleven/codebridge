@@ -6,8 +6,11 @@
 a = Analysis(
     ["run_app.py"],
     pathex=["."],
-    datas=[("web", "web")],
+    datas=[("web", "web"), ("packaging/update_helper.py", ".")],
     binaries=[],
+    # app/ ships as LOOSE source next to the exe so incremental updates can
+    # replace .py files on disk; importing it here would freeze it into PYZ
+    excludes=["app"],
     hiddenimports=["uvicorn.logging", "uvicorn.loops", "uvicorn.protocols",
                    "pystray._win32"],
 )

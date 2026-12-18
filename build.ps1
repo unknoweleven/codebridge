@@ -8,6 +8,7 @@ $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
 $ZrokVersion = "2.0.11"
 $FastmcpVersion = "4.2.7"
+$SerenaRef = "v2.1.0"   # pin: HEAD drift would silently change the bundled tree (and bloat patches)
 $Pywin32Version = "312"
 
 if (-not (Test-Path .venv)) { python -m venv .venv }
@@ -87,7 +88,7 @@ if (-not (Test-Path bundled\entry_runner.py)) {
 if (-not (Test-Path bundled\serena_pkg\serena)) {
     Write-Host "Pre-installing serena into bundled\serena_pkg ..."
     if (Test-Path bundled\serena_pkg) { Remove-Item -Recurse -Force bundled\serena_pkg }
-    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\serena_pkg "git+https://github.com/oraios/serena"
+    & bundled\uv.exe pip install -q --python $RuntimePython --target bundled\serena_pkg "git+https://github.com/oraios/serena@$SerenaRef"
     if ($LASTEXITCODE -ne 0) { throw "serena pre-install failed" }
     if (-not (Test-Path bundled\serena_pkg\serena)) { throw "serena pre-install failed (serena package dir missing)" }
 }
@@ -114,6 +115,13 @@ if (-not (Test-Path bundled\mcpo_pkg\mcpo)) {
 if (-not (Test-Path dist\CodeBridge\CodeBridge.exe)) {
     throw "dist\CodeBridge\CodeBridge.exe missing - PyInstaller onedir output unexpected"
 }
+
+# app/ ships as loose source next to the exe (excluded from the PYZ) so the
+# in-app updater can replace .py files on disk; strip __pycache__ copies
+$AppDst = "dist\CodeBridge\app"
+if (Test-Path $AppDst) { Remove-Item -Recurse -Force $AppDst }
+Copy-Item app $AppDst -Recurse -Force
+Get-ChildItem $AppDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
 Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force

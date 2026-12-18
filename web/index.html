@@ -240,6 +240,18 @@
     <div id="blocked_list" style="margin-top:8px"></div>
   </details>
 
+  <details>
+    <summary>软件更新(增量补丁,只下载变化的文件)</summary>
+    <div class="hint">当前版本 <b id="upd_cur">…</b>。检查更新会访问 GitHub;
+      有补丁时点「一键升级」— 应用会自动退出、应用补丁并重启,全程不需重新配置。</div>
+    <div style="margin-top:8px">
+      <button onclick="checkUpdate()">检查更新</button>
+      <button class="ghost" id="upd_apply_btn" style="display:none" onclick="applyUpdate()">一键升级</button>
+      <span class="msg" id="upd_msg"></span>
+    </div>
+    <div id="upd_detail" class="hint" style="margin-top:6px"></div>
+  </details>
+
   </div>
 </main>
 
@@ -515,9 +527,63 @@ function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
 }
 
+let UPD = null;  // last /api/update/check result
+
+async function checkUpdate() {
+  const msg = $("upd_msg");
+  msg.textContent = "检查中…";
+  $("upd_detail").textContent = "";
+  $("upd_apply_btn").style.display = "none";
+  try {
+    const d = await jget("/api/update/check");
+    UPD = d;
+    $("upd_cur").textContent = "v" + d.current;
+    if (!d.update_available) {
+      msg.textContent = "已是最新版本 v" + d.latest;
+      return;
+    }
+    if (d.patch) {
+      msg.textContent = "";
+      const mb = (d.patch.size / 1048576).toFixed(1);
+      $("upd_detail").textContent =
+        `发现新版本 v${d.latest} — 增量补丁约 ${mb} MB,升级后无需重新配置。`;
+      $("upd_apply_btn").style.display = "";
+    } else {
+      msg.textContent = "发现新版本 v" + d.latest;
+      $("upd_detail").textContent =
+        "该版本没有当前基线的增量补丁(通常因依赖升级),请到 Release 页面下载完整 zip 覆盖。";
+      const a = document.createElement("a");
+      a.href = d.release_url; a.target = "_blank"; a.textContent = "打开 Release 页面";
+      a.style.cssText = "color:var(--accent);margin-left:6px";
+      $("upd_detail").appendChild(a);
+    }
+  } catch (e) {
+    msg.textContent = "";
+    $("upd_detail").textContent = e.message;
+  }
+}
+
+async function applyUpdate() {
+  if (!UPD || !UPD.patch) return;
+  if (!confirm(`升级到 v${UPD.latest}?应用会自动退出、应用补丁并重启。`)) return;
+  const msg = $("upd_msg");
+  $("upd_apply_btn").disabled = true;
+  msg.textContent = "下载并校验补丁中…(完成后应用会自动退出)";
+  try {
+    await jpost("/api/update/apply", { url: UPD.patch.url });
+    msg.textContent = "";
+    $("upd_detail").textContent = "✔ 补丁就绪 — 应用即将退出并自动升级重启,请稍候…";
+  } catch (e) {
+    msg.textContent = "";
+    $("upd_detail").textContent = "✖ " + e.message;
+    $("upd_apply_btn").disabled = false;
+  }
+}
+
 async function boot() {
   const v = await jget("/api/version");
   $("version").textContent = "v" + v.version;
+  $("upd_cur").textContent = "v" + v.version;
   initNative();  // pywebview may already be ready before this script ran
   // stale-page guard: WebView2 may serve an old cached index.html for a URL it
   // considers fresh. The window URL carries ?v=<version>; if that differs from

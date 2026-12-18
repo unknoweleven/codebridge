@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
+import sys
+import threading
 import time
 
 # envcheck's 外部源可达 item probes real upstreams; the strip auto-refreshes
@@ -23,6 +27,8 @@ from .gateway import clear_access_log, query_access
 from .process_manager import ProcessManager
 from . import probe as probe_mod
 from .tunnel import frpc_status
+from . import updater as updater_mod
+from .paths import base_dir
 from .version import __version__
 
 
@@ -32,6 +38,10 @@ class ConfigModel(BaseModel):
 
 class NameModel(BaseModel):
     name: str
+
+
+class UpdateApplyModel(BaseModel):
+    url: str
 
 
 class OAuthClientModel(BaseModel):
@@ -946,5 +956,61 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/preview/frpc")
     def preview_frpc() -> dict:
         return {"toml": generators.render_frpc_toml(store.load())}
+
+    @router.get("/update/check")
+    def update_check() -> dict:
+        """Contact GitHub for the latest release and pick the matching
+        incremental patch asset for the RUNNING version. Network errors
+        surface as a 502 with an actionable message, never a hang."""
+        try:
+            return updater_mod.check_update()
+        except Exception as e:
+            raise HTTPException(
+                502, f"无法连接 GitHub 检查更新({e})— 可到 Release 页面手动下载")
+
+    @router.post("/update/apply")
+    def update_apply(model: UpdateApplyModel) -> dict:
+        """Download the patch, verify + stage it, then spawn the detached
+        helper which finishes the swap after this process exits and
+        relaunches CodeBridge.exe. Packaged (frozen) builds only."""
+        if not getattr(sys, "frozen", False):
+            raise HTTPException(400, "在线升级仅支持打包版 — 开发环境请用 git")
+        runtime_py = base_dir() / "bundled" / "runtime" / "python.exe"
+        helper = base_dir() / "_internal" / "update_helper.py"
+        if not runtime_py.is_file() or not helper.is_file():
+            raise HTTPException(500, "安装目录不完整(bundled/runtime 或 "
+                                     "_internal/update_helper.py 缺失)— "
+                                     "请下载完整包")
+        tmp = base_dir() / ".update_download"
+        try:
+            patch_zip = updater_mod.download(model.url, tmp / "patch.zip")
+            result = updater_mod.apply_patch(patch_zip, base_dir(),
+                                             spawn_helper=True)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(502, f"下载或校验补丁失败({e})")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            [str(runtime_py), str(helper), str(os.getpid()),
+             result["staging"], str(base_dir())],
+            cwd=str(base_dir()), creationflags=flags,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        # the helper waits for THIS process; give the HTTP response time to
+        # flush, then stop children and exit so the swap can happen
+        def _finish():
+            try:
+                manager.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
+        threading.Timer(2.0, _finish).start()
+        return {"ok": True, "note": "补丁已校验并就绪 — 应用即将退出并自动完成"
+                                    "升级后重启,请稍候"}
 
     return router

@@ -51,7 +51,10 @@ jobs:
             "$env:TEMP\zipcheck\CodeBridge\bundled\entry_runner.py",
             "$env:TEMP\zipcheck\CodeBridge\bundled\serena_pkg\serena",
             "$env:TEMP\zipcheck\CodeBridge\bundled\mcpo_pkg\mcpo",
-            "$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg\fastmcp"
+            "$env:TEMP\zipcheck\CodeBridge\bundled\hub_pkg\fastmcp",
+            "$env:TEMP\zipcheck\CodeBridge\app\main.py",
+            "$env:TEMP\zipcheck\CodeBridge\app\version.py",
+            "$env:TEMP\zipcheck\CodeBridge\_internal\update_helper.py"
           )
           foreach ($f in $required) {
             if (-not (Test-Path $f)) { throw "zip is missing $f" }
@@ -64,12 +67,46 @@ jobs:
           & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import fastmcp, mcp.server.stdio, pywintypes, win32api; print('hub_pkg import OK')"
           if ($LASTEXITCODE -ne 0) { throw "bundled hub_pkg import smoke test failed" }
           Remove-Item Env:\PYTHONPATH
+          # loose-app layout: app/*.py must be importable from the install
+          # root with the shipped runtime (deps come from _internal) - this
+          # is exactly how the updated app will run after an in-app patch
+          $code = "import sys; sys.path.insert(0, r'$env:TEMP\zipcheck\CodeBridge'); from app.version import __version__; import app.main; print('loose app import OK', __version__)"
+          $env:PYTHONPATH = "$env:TEMP\zipcheck\CodeBridge\_internal"
+          & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c $code
+          if ($LASTEXITCODE -ne 0) { throw "loose app import smoke test failed" }
+          Remove-Item Env:\PYTHONPATH
+
+      - name: Generate manifest + incremental patch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          python packaging/make_patch.py manifest dist/CodeBridge --version $ver --out CodeBridge-manifest.json
+          # diff against the most recent earlier release that shipped a manifest
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=20" | ConvertFrom-Json
+          $prev = $null; $prevAsset = $null
+          foreach ($r in $releases) {
+            if ($r.tag_name -eq "v$ver") { continue }
+            $a = $r.assets | Where-Object { $_.name -like "CodeBridge-manifest-*.json" } | Select-Object -First 1
+            if ($a) { $prev = $r; $prevAsset = $a; break }
+          }
+          if (-not $prev) { Write-Host "no earlier release carries a manifest - full zip only"; exit 0 }
+          $prevVer = $prev.tag_name.TrimStart("v")
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($prevAsset.id)" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/octet-stream" } `
+            -OutFile prev-manifest.json
+          python packaging/make_patch.py patch dist/CodeBridge --prev prev-manifest.json --from $prevVer --to $ver --out "CodeBridge-patch-$prevVer-to-$ver.zip"
 
       - name: Upload artifact (Actions page)
         uses: actions/upload-artifact@v4
         with:
           name: CodeBridge-portable
-          path: CodeBridge-portable-v*.zip
+          path: |
+            CodeBridge-portable-v*.zip
+            CodeBridge-manifest-*.json
+            CodeBridge-patch-*.zip
+          if-no-files-found: warn
 
       - name: Create / update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -78,8 +115,12 @@ jobs:
           name: CodeBridge v${{ steps.ver.outputs.version }}
           body: |
             便携版 zip:解压后运行 CodeBridge.exe,无需安装任何依赖。
+            升级:设置 → 软件更新 → 检查更新,有增量补丁时点「一键升级」(自动重启,无需重新配置);也可直接下载完整 zip 覆盖。
 
             内含 Python 运行时、全部依赖、uv、frpc、zrok2,以及预装好的 Serena 与 mcpo 运行环境(首次启动无需联网下载)。
             杀毒软件如报 HackTool(frpc)或 PyInstaller 误报,请参考 README 安全说明。
-          files: CodeBridge-portable-v*.zip
+          files: |
+            CodeBridge-portable-v*.zip
+            CodeBridge-manifest-*.json
+            CodeBridge-patch-*.zip
           make_latest: true

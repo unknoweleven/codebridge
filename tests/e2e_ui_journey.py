@@ -195,6 +195,7 @@ for _ in range(100):
 # ==========================================================================
 st, v = api("GET", "/api/version")
 check("boot: /api/version", st == 200 and "version" in v, str(v))
+r0_version = v["version"]
 
 st, cfg = api("GET", "/api/config")
 check("boot: /api/config empty", st == 200 and cfg["projects"] == []
@@ -643,6 +644,23 @@ st, r = api("DELETE", "/api/entries/proj-b")
 check("delete proj-b auto entry", st == 200, str(r)[:120])
 st, r = api("DELETE", "/api/projects", {"name": "proj-b"})
 check("now delete proj-b works", st == 200, f"{st} {str(r)[:120]}")
+
+# ==========================================================================
+# Phase 12b - update API contract: /api/update/check either answers with
+# the right shape (GitHub reachable) or fails with an actionable Chinese
+# message (sandbox/no network) - never a hang, never a bare traceback
+# ==========================================================================
+st, r = api("GET", "/api/update/check")
+if st == 200:
+    check("update/check shape", {"current", "latest", "update_available",
+                                 "patch", "release_url"} <= set(r)
+          and r["current"] == r0_version, str(r)[:150])
+else:
+    check("update/check graceful offline failure", st == 502
+          and "GitHub" in str(r), f"{st} {str(r)[:120]}")
+st, r = api("POST", "/api/update/apply", {"url": "https://github.com/x/p.zip"})
+check("update/apply rejects non-packaged (dev) runs", st == 400
+      and "打包版" in str(r), f"{st} {str(r)[:120]}")
 
 # ==========================================================================
 # Phase 13 - partial config saves (tunnel form / password form) must not
