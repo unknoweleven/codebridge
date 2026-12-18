@@ -374,6 +374,52 @@ check("new key passes and still serves proj-a", st == 200 and "result" in body,
       f"{st} {str(body)[:120]}")
 
 # ==========================================================================
+# Phase 6b - entry lifecycle is INDEPENDENT of the project (three-layer
+# model): stop a door, the project keeps running; re-pair WHILE stopped;
+# start again and the door serves the NEW pairing on the SAME address
+# ==========================================================================
+fmcp_c = door_c["ports"]["front_mcp"]
+st, r = api("PUT", "/api/entries/door-c", {"enabled": False})
+check("stop door-c (independent of proj-a lifecycle)", st == 200
+      and not next(e for e in r["entries"] if e["name"] == "door-c")["enabled"],
+      str(r)[:150])
+time.sleep(0.8)
+st, body = req("POST", f"http://127.0.0.1:{fmcp_c}/mcp", init_body,
+               headers={"Authorization": "Bearer door-c-new",
+                        "Content-Type": "application/json"})
+check("stopped door refuses connections (port closed)", st == 0,
+      f"{st} {str(body)[:80]}")
+st, stat = api("GET", "/api/status")
+check("status shows door-c state=disabled while proj-a still ok",
+      stat["entries"]["door-c"]["state"] == "disabled"
+      and stat["projects"]["proj-a"]["serena"] is True,
+      str(stat["entries"].get("door-c"))[:150])
+check("status.entries covers ALL entries incl. stopped",
+      {"proj-a", "door-c"} <= set(stat["entries"]), str(list(stat["entries"])))
+
+# re-pair WHILE the door is stopped (pairing is its own hot-config service)
+st, r = api("PUT", "/api/entries/door-c/pairing", {"project": "proj-b"})
+check("re-pair stopped door-c -> proj-b", st == 200, str(r)[:150])
+st, cfg = api("GET", "/api/config")
+check("pairing persisted while stopped",
+      next(e for e in cfg["entries"] if e["name"] == "door-c")["project"]
+      == "proj-b", "")
+
+st, r = api("PUT", "/api/entries/door-c", {"enabled": True})
+check("start door-c again", st == 200, str(r)[:150])
+time.sleep(1.2)
+st, body = req("POST", f"http://127.0.0.1:{fmcp_c}/mcp", init_body,
+               headers={"Authorization": "Bearer door-c-new",
+                        "Content-Type": "application/json"})
+check("restarted door serves NEW pairing (proj-b) on SAME address",
+      st == 200 and "result" in body
+      and any(auth == "Bearer keyB" for _, auth in seen.get("proj-b", [])),
+      f"{st} {str(body)[:120]}")
+st, stat = api("GET", "/api/status")
+check("door-c lamp back to ok", stat["entries"]["door-c"]["state"] == "ok",
+      str(stat["entries"]["door-c"])[:150])
+
+# ==========================================================================
 # Phase 7 - project settings save (exact submitPorts body shape: the four
 # entry-owned ports ride along from the stored snapshot, serena_* round-trip)
 # ==========================================================================
