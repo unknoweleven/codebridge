@@ -87,6 +87,24 @@
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
            background:var(--accent); color:#fff; padding:8px 18px; border-radius:6px;
            font-size:13px; display:none; z-index:99; }
+  .tabs { display:flex; gap:4px; margin:14px 0 16px; border-bottom:1px solid var(--line); }
+  .tab { background:transparent; border:none; color:var(--dim); padding:8px 16px;
+         font-size:14px; cursor:pointer; border-bottom:2px solid transparent; }
+  .tab.active { color:var(--fg); border-bottom:2px solid var(--accent); font-weight:600; }
+  .ecard { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .ecard .ehead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .ecard .ehead h3 { margin:0; font-size:15px; }
+  .ecard .ehead select { width:auto; min-width:130px; }
+  .ecard .pairing { display:flex; align-items:center; gap:6px; margin-left:auto;
+                    font-size:12px; color:var(--dim); }
+  .ecard .eaddr input { flex:1; min-width:150px; font-size:13px; }
+  .ecard .foot2 { display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; align-items:center; }
+  .ecard .sec { margin-left:auto; display:flex; gap:12px; font-size:12px; }
+  .ecard .sec a { color:var(--dim); cursor:pointer; text-decoration:underline; }
+  .ecard .sec a.danger { color:var(--bad); }
+  .upgrade-banner { background:rgba(91,141,239,.12); border:1px solid var(--accent);
+                    border-radius:8px; padding:10px 12px; font-size:13px;
+                    margin-bottom:14px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 </style>
 </head>
 <body>
@@ -100,28 +118,38 @@
     <button class="ghost" onclick="stopAll()">全部停止</button>
     <button onclick="openAdd()">+ 添加工程</button>
   </div>
-  <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp / zrok 公网隧道 — 每个工程独立 MCP / REST 双入口</div>
+  <div class="sub">入口是 agent 连接的大门 —— 地址、密钥、OAuth 都属于入口,固定不变;工程是后台服务,可随时热切换。</div>
 
   <div id="envstrip"></div>
 
-  <details id="entryBox" open>
-    <summary>入口 — Agent 连接的大门(地址与密钥属于入口;配对决定后面接哪个工程)</summary>
-    <div class="hint">入口与工程解耦:每个入口有固定地址和密钥,下拉切换配对的工程即可<b>热切换</b> —— 地址、密钥、已发的 OAuth token 都不变;切换后进行中的 MCP 会话需重新 initialize。入口名创建后不可改,想换名请删除重建。</div>
-    <div class="etable-wrap"><table class="etable" id="entry_table"></table></div>
-    <div class="row" style="margin-top:10px;align-items:flex-end">
-      <div style="flex:1;min-width:160px"><label>入口名称(小写字母/数字/-/_,1~32 位,创建后不可改)</label>
-        <input type="text" id="ne_name" spellcheck="false"
-               oninput="this.value=this.value.replace(/[^a-zA-Z0-9_-]/g,'').toLowerCase()"></div>
-      <div style="flex:1;min-width:160px"><label>初始配对工程(可留空,之后随时切)</label>
-        <select id="ne_project"></select></div>
-      <div style="flex:0"><button onclick="addEntry()">添加入口</button></div>
-    </div>
-    <div class="hint" id="entry_msg" style="margin-top:6px"></div>
-  </details>
+  <div class="tabs">
+    <button class="tab active" id="tabbtn_entries" onclick="showTab('entries')">入口</button>
+    <button class="tab" id="tabbtn_projects" onclick="showTab('projects')">工程</button>
+    <button class="tab" id="tabbtn_settings" onclick="showTab('settings')">设置</button>
+  </div>
 
-  <h2 style="margin:18px 0 10px">工程</h2>
+  <div id="page_entries">
+    <div id="upgradeBanner" class="upgrade-banner" style="display:none">
+      <span>✔ 升级完成:每个工程已自动生成同名入口,原地址 / 密钥 / OAuth <b>原样保留</b> —— agent 侧零改动,直接继续用。</span>
+      <button class="small ghost" style="flex:none" onclick="dismissUpgradeBanner()">不再显示</button>
+    </div>
+    <div class="row" style="margin:0 0 12px;align-items:center">
+      <div style="flex:1" class="hint">每个入口有固定地址与密钥;下面的「配对」决定它接哪个工程,即选即切、地址与密钥不变。</div>
+      <button onclick="openEntryAdd()">+ 添加入口</button>
+    </div>
+    <div id="entryCards" class="cards"></div>
+    <div id="entryEmpty" class="empty" style="display:none">还没有入口。点「+ 添加入口」创建 agent 连接的大门;升级上来的工程应各有一个同名入口。</div>
+  </div>
+
+  <div id="page_projects" style="display:none">
+
+
   <div id="cards" class="cards"></div>
   <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
+
+  </div>
+
+  <div id="page_settings" style="display:none">
 
   <details id="tunnelBox">
     <summary>隧道设置（frp 或 zrok，二选一）</summary>
@@ -203,7 +231,25 @@
     </div>
     <div id="blocked_list" style="margin-top:8px"></div>
   </details>
+
+  </div>
 </main>
+
+<div class="modal-mask" id="m_eadd">
+  <div class="modal">
+    <h3>添加入口</h3>
+    <label>入口名称(小写字母/数字/-/_,1~32 位,创建后不可改)</label>
+    <input type="text" id="ne_name" spellcheck="false"
+           oninput="this.value=this.value.replace(/[^a-zA-Z0-9_-]/g,'').toLowerCase()">
+    <label>初始配对工程(可留空,之后随时切)</label>
+    <select id="ne_project"></select>
+    <div class="hint">入口创建后立即出现在「入口」页:地址与密钥固定,agent 随时可连;配对决定它后面接哪个工程。</div>
+    <div class="foot">
+      <button class="ghost" onclick="closeModal('m_eadd')">取消</button>
+      <button onclick="addEntry()">创建</button>
+    </div>
+  </div>
+</div>
 
 <div class="modal-mask" id="m_add">
   <div class="modal">
@@ -242,21 +288,15 @@
       <div><label>mcpo 内部端口</label><input type="number" id="pt_mcpo"></div>
     </div>
     <div class="row">
-      <div><label>MCP 网关端口（agent 直连）</label><input type="number" id="pt_gwmcp"></div>
-      <div><label>REST 网关端口（HTTP 访问）</label><input type="number" id="pt_gwrest"></div>
-    </div>
-    <div class="row">
-      <div><label>隧道远端 MCP 端口</label><input type="number" id="pt_rmcp"></div>
-      <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
-    </div>
-    <label>内部 API Key(mcpo 内部跳转鉴权;agent 直连用的是入口密钥,见入口行的「鉴权」)</label>
+      <label>内部 API Key(mcpo 内部跳转鉴权;agent 直连用的是入口密钥,见入口行的「鉴权」)</label>
     <div style="display:flex;gap:6px">
       <input type="text" id="pt_key" placeholder="留空 = 无鉴权（不推荐）">
       <button class="small ghost" style="flex:none;align-self:center"
               onclick="genKey('pt_key')">随机生成</button>
     </div>
+    </div>
     <div class="hint">工程内部的转发密钥;agent 真正要填的是入口的 API Key(入口行的「鉴权」)。保存后正在运行的工程会自动重启。</div>
-    <div class="hint" style="margin-top:8px">OAuth 客户端与配对码已改由<b>入口</b>管理:点入口行的「鉴权」查看(API Key 也在那里)。</div>
+    <div class="hint" style="margin-top:8px">agent 连接用的<b>地址与密钥属于「入口」</b>——在「入口」页查看和复制(密钥 / OAuth 也在那里);这里只有工程内部端口。</div>
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
@@ -322,7 +362,8 @@
 
 <div class="modal-mask" id="m_eauth">
   <div class="modal">
-    <h3>入口鉴权 — <span id="et_name"></span></h3>
+    <h3>密钥 / OAuth — <span id="et_name"></span></h3>
+    <div class="hint">给 <b>Gemini 等 OAuth 客户端</b>连接:展开下面的「OAuth」区,用默认客户端的 client_id / client_secret;普通 agent 用上面的 API Key(Bearer)。</div>
     <label>API Key(Bearer 鉴权密钥 —— agent 连接此入口时用;保存后立即生效,Agent 须知需同步)</label>
     <div style="display:flex;gap:6px">
       <input type="text" id="et_key">
@@ -330,7 +371,7 @@
       <button class="small" style="flex:none;align-self:center" onclick="saveEntryKey()">保存密钥</button>
     </div>
     <div class="hint">入口密钥只把守大门;入口会自动把它换成配对工程的内部密钥再转发,agent 无感知。留空 = 无鉴权(不推荐)。</div>
-    <details id="et_oauth" style="margin-top:8px">
+    <details id="et_oauth" style="margin-top:8px" open>
       <summary style="cursor:pointer;font-weight:600">OAuth 客户端(Gemini Apps 等只支持 OAuth 的客户端)</summary>
       <div class="hint" style="margin-top:6px"><b>配对码</b> = 授权同意页的「门禁」:新客户端在浏览器授权页里必须输入它才能连上。只在你自己授权时使用,不要告诉别人。</div>
       <div style="display:flex;gap:6px">
@@ -490,6 +531,7 @@ async function boot() {
 
 async function loadConfig() {
   CFG = await jget("/api/config");
+  maybeShowUpgradeBanner();
   renderCards();
   renderEntries();
   fillEntryProjectSelect();
@@ -843,8 +885,8 @@ function renderCards() {
     const ready = st.ready || {};
     const bound = (CFG.entries || []).filter(e => e.project === p.name);
     const boundLine = bound.length
-      ? `大门:入口 ${bound.map(b => esc(b.name)).join("、")}(地址 / 密钥 / 测试在「入口」区)`
-      : "没有入口绑定 —— 到「入口」区新建或把某个入口配对到本工程,才能从外部访问";
+      ? `大门 → 入口 ${bound.map(b => esc(b.name)).join("、")}(地址 / 密钥 / 测试 / 须知都在「入口」页)`
+      : "没有入口绑定 —— 到「入口」页新建或把某个入口配对到本工程,才能从外部访问";
     const running = st.serena || st.mcpo;
     let readyBadge = "";
     if (running) {
@@ -868,14 +910,12 @@ function renderCards() {
       <div class="lights">
         <span class="svc"><span class="dot ${st.serena_ok ? "on" : "off"}"></span>Serena</span>
         <span class="svc"><span class="dot ${st.mcpo_ok ? "on" : "off"}"></span>mcpo</span>
-        <span class="svc"><span class="dot ${st.gateway ? "on" : "off"}"></span>网关</span>
       </div>
       <div class="hint">${boundLine}</div>
       <div class="actions">
         ${running
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
           : `<button class="small" onclick="startProject('${esc(p.name)}')">启动</button>`}
-        <button class="small ghost" onclick="openBriefing('${esc(p.name)}')">Agent 须知</button>
         <button class="small ghost" onclick="openLogs('${esc(p.name)}')">日志</button>
         <button class="small ghost" onclick="openPorts('${esc(p.name)}')">设置</button>
         <button class="small ghost danger" onclick="deleteProject('${esc(p.name)}')">删除</button>
@@ -975,42 +1015,111 @@ function entryLamp(e) {
     `<span class="dot ${pair[0]}"></span>${pair[1]}</span>`;
 }
 
+const entryKeyShown = new Set();
+
 function renderEntries() {
-  const t = $("entry_table");
+  const box = $("entryCards");
   const entries = CFG.entries || [];
-  if (!entries.length) {
-    t.innerHTML = '<tr><td class="hint">还没有入口。升级后每个工程会自动生成同名入口;也可以在下面手动添加。</td></tr>';
-    return;
-  }
+  $("entryEmpty").style.display = entries.length ? "none" : "block";
   const projs = CFG.projects || [];
-  t.innerHTML = `
-    <tr><th>状态</th><th>入口</th><th>MCP 地址</th><th>REST 地址</th><th>配对工程</th><th>操作</th></tr>` +
-    entries.map(e => {
-      const ep = e.endpoints || {};
-      const en = esc(e.name);
-      const opts = ['<option value="">未配对</option>'].concat(
-        projs.map(pr => `<option value="${esc(pr.name)}" ${e.project === pr.name ? "selected" : ""}>${esc(pr.name)}</option>`)
-      ).join("");
-      return `
-    <tr data-entry="${en}">
-      <td>${entryLamp(e)}</td>
-      <td><b>${en}</b>${e.enabled === false ? ' <span class="badge warn">停用</span>' : ""}</td>
-      <td><input class="eaddr" type="text" readonly value="${esc(ep.mcp || "")}">
-          <button class="small ghost" onclick="copyEp(this)">复制</button></td>
-      <td><input class="eaddr" type="text" readonly value="${esc(ep.rest || "")}">
-          <button class="small ghost" onclick="copyEp(this)">复制</button></td>
-      <td><select onchange="setEntryPairing('${en}', this.value)">${opts}</select></td>
-      <td>
+  box.innerHTML = entries.map(e => {
+    const ep = e.endpoints || {};
+    const en = esc(e.name);
+    const opts = ['<option value="">未配对</option>'].concat(
+      projs.map(pr => `<option value="${esc(pr.name)}" ${e.project === pr.name ? "selected" : ""}>${esc(pr.name)}</option>`)
+    ).join("");
+    const key = e.api_key || "";
+    const shown = entryKeyShown.has(e.name);
+    const keyVal = key ? (shown ? key : "•".repeat(Math.min(Math.max(key.length, 8), 14))) : "(无鉴权)";
+    const tun = ep.via_tunnel
+      ? (ep.tunnel_pending ? "隧道建立中 —— 先用本地地址" : "经公网隧道")
+      : "本地地址(未开公网隧道)";
+    return `
+    <div class="ecard" data-entry="${en}">
+      <div class="ehead">
+        ${entryLamp(e)}
+        <h3>${en}</h3>
+        ${e.enabled === false ? '<span class="badge warn">已停用</span>' : ""}
+        <div class="pairing">配对工程
+          <select onchange="setEntryPairing('${en}', this.value)">${opts}</select>
+        </div>
+      </div>
+      <div class="ep eaddr"><label>MCP</label>
+        <input type="text" readonly value="${esc(ep.mcp || "")}">
+        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
+      <div class="ep eaddr"><label>REST</label>
+        <input type="text" readonly value="${esc(ep.rest || "")}">
+        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
+      <div class="ep eaddr"><label>密钥</label>
+        <input type="text" readonly value="${esc(keyVal)}" style="${key ? "" : "color:var(--dim)"}">
+        ${key ? `<button class="small ghost" onclick="toggleEntryKey('${en}')">${shown ? "隐藏" : "显示"}</button>
+        <button class="small ghost" onclick="copyEp(this)">复制</button>` : ""}
+      </div>
+      <div class="hint">ⓘ ${esc(tun)}${e.project ? ` · 当前服务 <b>${esc(e.project)}</b>(热切换,地址与密钥不变)` : " · 尚未配对工程,连接会收到 503 自说明"}</div>
+      <div class="foot2">
+        <button class="small" onclick="copyAllEntry('${en}')">复制全部</button>
+        <button class="small ghost" onclick="openEntryBriefing('${en}')">Agent 须知</button>
+        <button class="small ghost" onclick="openEntryAuth('${en}')">密钥 / OAuth</button>
         <button class="small ghost" onclick="testEntry('${en}','mcp')">测 MCP</button>
         <button class="small ghost" onclick="testEntry('${en}','rest')">测 REST</button>
-        <button class="small ghost" onclick="openEntryBriefing('${en}')">须知</button>
-        <button class="small ghost" onclick="openEntryAuth('${en}')">鉴权</button>
         <button class="small ghost" onclick="openEntryLogs('${en}')">日志</button>
-        <button class="small ghost" onclick="toggleEntry('${en}', ${e.enabled === false})">${e.enabled === false ? "启用" : "停用"}</button>
-        <button class="small ghost danger" onclick="delEntry('${en}')">删除</button>
-      </td>
-    </tr>`;
-    }).join("");
+        <div class="sec">
+          <a onclick="toggleEntry('${en}', ${e.enabled === false})">${e.enabled === false ? "启用" : "停用"}</a>
+          <a class="danger" onclick="delEntry('${en}')">删除</a>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function toggleEntryKey(name) {
+  entryKeyShown.has(name) ? entryKeyShown.delete(name) : entryKeyShown.add(name);
+  renderEntries();
+}
+
+function copyAllEntry(name) {
+  const e = (CFG.entries || []).find(x => x.name === name);
+  if (!e) return;
+  const ep = e.endpoints || {};
+  const lines = [
+    `MCP: ${ep.mcp || ""}`,
+    `REST: ${ep.rest || ""}`,
+  ];
+  if (e.api_key) lines.push(`API Key: ${e.api_key}`);
+  lines.push("(地址与密钥属于 CodeBridge 入口,固定不变;切换工程由 CodeBridge 侧配对完成)");
+  const text = lines.join("\n");
+  if (navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(text).then(() => toast("已复制入口连接信息"), () => {});
+  else toast("已生成,请手动复制各地址");
+}
+
+function showTab(name) {
+  for (const t of ["entries", "projects", "settings"]) {
+    const pg = $("page_" + t);
+    if (pg) pg.style.display = t === name ? "" : "none";
+    const bt = $("tabbtn_" + t);
+    if (bt) bt.classList.toggle("active", t === name);
+  }
+  if (name === "entries") renderEntries();
+}
+
+function openEntryAdd() {
+  fillEntryProjectSelect();
+  $("ne_name").value = "";
+  openModal("m_eadd");
+}
+
+function maybeShowUpgradeBanner() {
+  try {
+    if (localStorage.getItem("cb_migration_banner")) return;
+  } catch (e) { return; }
+  if ((CFG.entries || []).length)
+    $("upgradeBanner").style.display = "flex";
+}
+
+function dismissUpgradeBanner() {
+  try { localStorage.setItem("cb_migration_banner", "1"); } catch (e) {}
+  $("upgradeBanner").style.display = "none";
 }
 
 function fillEntryProjectSelect() {
@@ -1024,16 +1133,15 @@ function fillEntryProjectSelect() {
 
 async function addEntry() {
   const name = $("ne_name").value.trim();
-  if (!name) { $("entry_msg").textContent = "请填写入口名称"; return; }
+  if (!name) { toast("请填写入口名称"); return; }
   try {
     const d = await jpost("/api/entries", { name, project: $("ne_project").value });
     CFG.entries = d.entries;
-    $("ne_name").value = "";
-    $("entry_msg").textContent = "";
+    closeModal("m_eadd");
     renderEntries();
     renderCards();
-    toast(`入口 ${name} 已添加`);
-  } catch (e) { $("entry_msg").textContent = "添加失败: " + e.message; }
+    toast(`入口 ${name} 已创建 —— 地址与密钥固定,可在卡片上复制`);
+  } catch (e) { toast("添加失败: " + e.message); }
 }
 
 async function setEntryPairing(name, project) {
@@ -1298,10 +1406,6 @@ function openPorts(name) {
   $("pt_name").textContent = name;
   $("pt_serena").value = p.ports.serena;
   $("pt_mcpo").value = p.ports.mcpo_internal;
-  $("pt_gwmcp").value = p.ports.gw_mcp;
-  $("pt_gwrest").value = p.ports.gw_rest;
-  $("pt_rmcp").value = p.ports.remote_mcp;
-  $("pt_rrest").value = p.ports.remote_rest;
   fillContextSelect($("pt_context"), p.serena_context || "claude-code");
   $("ctx_hint").textContent = "当前工具集：" + (p.serena_context || "claude-code") +
     "；更换后保存即重启该工程生效。";
@@ -1323,13 +1427,16 @@ function openPorts(name) {
 
 async function submitPorts() {
   const { project } = currentPorts;
+  // the four gateway/remote ports belong to ENTRIES now — pass the stored
+  // values through untouched (they are managed on the entry cards)
+  const keep = (currentPorts.ports || {});
   const ports = {
     serena: parseInt($("pt_serena").value),
     mcpo_internal: parseInt($("pt_mcpo").value),
-    gw_mcp: parseInt($("pt_gwmcp").value),
-    gw_rest: parseInt($("pt_gwrest").value),
-    remote_mcp: parseInt($("pt_rmcp").value),
-    remote_rest: parseInt($("pt_rrest").value),
+    gw_mcp: keep.gw_mcp,
+    gw_rest: keep.gw_rest,
+    remote_mcp: keep.remote_mcp,
+    remote_rest: keep.remote_rest,
   };
   try {
     await jput("/api/projects", {
@@ -1354,16 +1461,6 @@ async function submitPorts() {
 }
 
 let briefText = "";
-function openBriefing(name) {
-  $("bf_name").textContent = name;
-  $("bf_body").textContent = "加载中…";
-  briefText = "";
-  fetch(`/api/projects/${encodeURIComponent(name)}/briefing`)
-    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then(d => { briefText = d.briefing; $("bf_body").textContent = briefText; })
-    .catch(e => { $("bf_body").textContent = "加载失败：" + e; });
-  openModal("m_brief");
-}
 function copyBriefing() {
   if (!briefText) { toast("还没加载好"); return; }
   navigator.clipboard.writeText(briefText)
@@ -1391,7 +1488,7 @@ function fallbackCopy(text, done) {
 }
 
 function openLogs(name) {
-  const comps = ["serena", "mcpo", "gateway"];
+  const comps = ["serena", "mcpo"];
   if (CFG && CFG.config && CFG.config.zrok && CFG.config.zrok.enabled)
     comps.push("zrok_mcp", "zrok_rest");
   currentLogs = { project: name, comps, comp: "serena" };

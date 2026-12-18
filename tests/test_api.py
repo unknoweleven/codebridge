@@ -285,12 +285,21 @@ class TestConfigEndpoint:
     def test_security_password_saved(self, client):
         r = client.put("/api/config", json={"security": {"ui_password": "pw", "blocked_ips": []}})
         assert r.status_code == 200
-        assert r.json()["config"]["security"]["ui_password"] == "pw"
+        # write-only secret: responses must NEVER carry the password back
+        # (the UI input starts empty; saving empty = clear, so the UI only
+        # ever needs to WRITE this field)
+        assert r.json()["config"]["security"]["ui_password"] == ""
         assert client.get("/api/config").status_code == 401
         import base64
         header = {"Authorization": "Basic " + base64.b64encode(b"user:pw").decode()}
         cfg = client.get("/api/config", headers=header).json()["config"]
-        assert cfg["security"]["ui_password"] == "pw"
+        assert cfg["security"]["ui_password"] == ""
+        # auth itself still reads the store: the real password gates the UI
+        assert client.get("/api/config", headers=header).status_code == 200
+        assert client.get("/api/config").status_code == 401
+        # unrelated partial saves must not resurrect or clear the password
+        client.put("/api/config", json={"pypi_mirror": "https://mirror.example"})
+        assert client.get("/api/config", headers=header).status_code == 200
 
 
 class TestAuth:
@@ -417,6 +426,17 @@ class TestMisc:
 
     def test_logs_bad_comp_404(self, client):
         assert client.get("/api/logs", params={"project": "a", "comp": "nope"}).status_code == 404
+
+    def test_logs_entry_scoped_no_project(self, client):
+        # regression: the entry logs panel sends ?entry=<name>&comp=gateway
+        # with NO project param; a required `project` made that modal a 422
+        client.post("/api/projects", json=sample_body("a"))
+        client.post("/api/entries", json={"name": "a", "project": "a"})
+        r = client.get("/api/logs", params={"entry": "a", "comp": "gateway"})
+        assert r.status_code == 200
+        assert isinstance(r.json()["lines"], list)
+        r2 = client.get("/api/logs", params={"entry": "a", "comp": "access"})
+        assert r2.status_code == 200
 
     def test_start_all_empty_400(self, client):
         assert client.post("/api/start").status_code == 400

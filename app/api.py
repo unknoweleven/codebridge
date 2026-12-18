@@ -129,6 +129,22 @@ def _format_access(acc: dict) -> list[str]:
     return lines
 
 
+def _mask_secrets(cfg: dict) -> dict:
+    """Response copy of the config with write-only secrets blanked.
+
+    The UI never needs to READ the access password (its input starts empty
+    and saving an empty value means 'clear'), so GET must not hand it back:
+    a masked read keeps an XSS or a curious LAN peer from harvesting it.
+    PUT keeps accepting the real value; auth itself reads the store
+    directly and is unaffected."""
+    out = {**cfg}
+    sec = {**(cfg.get("security") or {})}
+    if sec.get("ui_password"):
+        sec["ui_password"] = ""
+    out["security"] = sec
+    return out
+
+
 def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     router = APIRouter(prefix="/api")
 
@@ -191,7 +207,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/config")
     def get_config() -> dict:
         cfg = store.load()
-        return {"config": cfg, "validation": validate(cfg),
+        return {"config": _mask_secrets(cfg), "validation": validate(cfg),
                 "projects": project_list(cfg), "entries": entry_list(cfg)}
 
     @router.put("/config")
@@ -209,7 +225,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             raise HTTPException(400, "; ".join(errors))
         manager.set_blocked(new["security"].get("blocked_ips", []))
         manager.reconcile(old, new)
-        return {"config": new, "validation": [],
+        return {"config": _mask_secrets(new), "validation": [],
                 "projects": project_list(new), "status": manager.status()}
 
     @router.post("/projects")
@@ -703,7 +719,10 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         return {"project": name, "briefing": build_briefing(cfg, enriched, endpoints)}
 
     @router.get("/logs")
-    def logs(project: str, comp: str, entry: str | None = None) -> dict:
+    def logs(project: str = "", comp: str = "", entry: str | None = None) -> dict:
+        # project must stay OPTIONAL: the entry logs panel sends
+        # ?entry=<name>&comp=gateway with no project (entry-scoped access
+        # records), and a required project made that modal a 422
         if entry:
             # entry-scoped panel: access records of the entry gateways and
             # the per-entry zrok share processes (key entry:{name}:zrok_*)

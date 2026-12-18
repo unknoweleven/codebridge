@@ -1,5 +1,13 @@
 """E2E: two real projects (serena + mcpo + gateways) in parallel.
 
+HISTORICAL E2E (v0.5.0 era) - kept for reference, superseded by:
+  tests/e2e_ui_journey.py   (full UI walkthrough, fake backends)
+  tests/e2e_entry_pool.py   (entry pool / migration / hot pairing)
+This script still targets the PRE-entry-pool architecture (project-level
+gw_mcp/gw_rest gateways were moved to entries in v0.6.37) and spawns real
+serena/mcpo via uv, so it no longer reflects the current design and needs
+network + minutes to run.
+
 Run from repo root:  python tests/e2e_multi_project.py
 """
 import json
