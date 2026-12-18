@@ -143,6 +143,20 @@ foreach ($d in "runtime", "serena_pkg", "mcpo_pkg", "hub_pkg") {
 }
 Copy-Item bundled\runtime, bundled\serena_pkg, bundled\mcpo_pkg, bundled\hub_pkg dist\CodeBridge\bundled\ -Recurse -Force
 Get-ChildItem dist\CodeBridge\bundled -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+# serena (pinned commit) ships serena/dashboard/ WITHOUT __init__.py (an
+# implicit namespace package). That works on a CLEAN install, but an
+# overwrite-style upgrade leaves the OLD serena/dashboard.py (single-file
+# module from <=0.6.40) next to it -- and Python resolves the .py MODULE
+# over a directory that lacks __init__.py, so `from
+# serena.dashboard.dashboard_api import ...` dies with ModuleNotFoundError
+# (v0.6.41 field report). Writing an empty __init__.py makes dashboard/ a
+# REGULAR package, and regular packages always win over same-named .py
+# files -- overwrite upgrades become immune to this stale-file conflict.
+$DashDir = "dist\CodeBridge\bundled\serena_pkg\serena\dashboard"
+if ((Test-Path $DashDir) -and -not (Test-Path "$DashDir\__init__.py")) {
+    New-Item -ItemType File -Path "$DashDir\__init__.py" | Out-Null
+    Write-Host "injected serena/dashboard/__init__.py (namespace -> regular package)"
+}
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"

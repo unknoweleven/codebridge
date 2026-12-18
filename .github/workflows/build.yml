@@ -67,6 +67,11 @@ jobs:
           & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import fastmcp, mcp.server.stdio, pywintypes, win32api; print('hub_pkg import OK')"
           if ($LASTEXITCODE -ne 0) { throw "bundled hub_pkg import smoke test failed" }
           Remove-Item Env:\PYTHONPATH
+          # serena smoke: import through entry_runner's exact path setup so a
+          # broken bundled serena tree (missing module, bad namespace package,
+          # unresolved dashboard_api) fails THIS build instead of in the field
+          & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import importlib.util, os; base=r'$env:TEMP\zipcheck\CodeBridge\bundled'; spec=importlib.util.spec_from_file_location('entry_runner', os.path.join(base, 'entry_runner.py')); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.prepare_pkg_path(os.path.join(base, 'serena_pkg')); import serena.agent, serena.cli; print('serena_pkg import OK')"
+          if ($LASTEXITCODE -ne 0) { throw "bundled serena_pkg import smoke test failed" }
           # loose-app layout end-to-end: run the frozen exe headless - the
           # frozen PYZ provides deps while app/*.py is imported from the
           # install root, exactly how the app runs after an in-app patch
