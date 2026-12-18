@@ -159,11 +159,15 @@ def zrok_share_command(cfg: dict, entry: dict, kind: str) -> list[str]:
 
 def zrok_signature(cfg: dict) -> str:
     """Per-entry share plan signature: adding/removing one entry changes only
-    that entry's share (the manager reconciles per-key), never the others."""
+    that entry's share (the manager reconciles per-key), never the others.
+    The api_token is part of the signature so saving a rotated token re-syncs
+    the tunnel - previously a token-only change changed nothing, so the stale
+    ~/.zrok2 environment kept answering 401 forever (field report 0.6.42)."""
     z = cfg["zrok"]
     parts = [
         "enabled" if z.get("enabled") else "off",
         z.get("api_endpoint", ""),
+        z.get("api_token", ""),
         "named" if z.get("unique_names") else "ephemeral",
     ]
     for e in cfg.get("entries") or []:

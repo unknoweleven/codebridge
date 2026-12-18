@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections
+import hashlib
 import os
 import shlex
 import shutil
@@ -715,9 +716,39 @@ class ProcessManager:
         elif provider == "zrok":
             self._sync_zrok(cfg)
 
+    @staticmethod
+    def _zrok_env_key(cfg: dict) -> str:
+        """Fingerprint of the credentials the current zrok environment was
+        (or should have been) enabled with."""
+        z = cfg["zrok"]
+        return hashlib.sha256(
+            (z.get("api_endpoint", "") + "|" + z.get("api_token", "")).encode()
+        ).hexdigest()
+
     def _ensure_zrok_env(self, cfg: dict) -> bool:
+        marker = paths.base_dir() / ".zrok_env_marker"
+        key = self._zrok_env_key(cfg)
         if zrok_env_enabled():
-            return True
+            try:
+                if marker.read_text(encoding="utf-8").strip() == key:
+                    return True
+            except OSError:
+                pass
+            # An environment exists but was enabled with DIFFERENT credentials
+            # (rotated token / changed endpoint): the controller answers
+            # "401 unauthorized" for every share while the UI looks fine.
+            # zrok only re-runs `enable` when environment.json is missing, so
+            # remove it and fall through to a fresh enable. Fixes the trap
+            # where saving a new token in the UI silently changed nothing.
+            for name in (".zrok2", ".zrok"):
+                env_file = Path.home() / name / "environment.json"
+                if env_file.exists():
+                    try:
+                        env_file.unlink()
+                        _append_log("zrok--env.log",
+                                    f"removed {env_file} (zrok token/endpoint changed) -> re-enable")
+                    except OSError:
+                        pass
         token = cfg["zrok"].get("api_token", "")
         if not token:
             self._zrok_error = "zrok environment is not enabled and zrok.api_token is empty"
@@ -745,6 +776,10 @@ class ProcessManager:
         if not zrok_env_enabled():
             self._zrok_error = "zrok enable finished but environment file was not created"
             return False
+        try:
+            marker.write_text(key + "\n", encoding="utf-8")
+        except OSError:
+            pass
         return True
 
     def _sync_zrok(self, cfg: dict) -> None:
