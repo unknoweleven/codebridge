@@ -22,7 +22,7 @@ class FakeManager:
                    "ready": {"serena": True, "mcpo": True}}
             for name in self.running
         }
-        return {"projects": projects, "frpc": False}
+        return {"projects": projects, "frpc": False, "entries": {}}
 
     def set_blocked(self, ips):
         self._log("set_blocked", ips=list(ips))
@@ -77,8 +77,17 @@ class FakeManager:
     def logs(self, name, comp):
         return [f"log {name} {comp}"]
 
-    def sync_oauth(self, project_name):
-        self._log("sync_oauth", name=project_name)
+    def sync_entries(self, cfg):
+        self._log("sync_entries", n=len(cfg.get("entries") or []))
+
+    def apply_entry_pairing(self, cfg, entry_name):
+        self._log("apply_entry_pairing", name=entry_name)
+
+    def sync_entry_oauth(self, entry_name):
+        self._log("sync_entry_oauth", name=entry_name)
+
+    def entry_names(self):
+        return []
 
 
 @pytest.fixture()
@@ -116,6 +125,18 @@ class TestProjectCrud:
         assert ("start_project", {"name": "projA"}) in client.manager.calls
         assert ("sync_tunnel", {"n": 1}) in client.manager.calls
 
+    def test_add_project_with_chinese_name_creates_legal_entry(self, client):
+        # regression (v0.6.37 self-audit): the auto-created entry used to
+        # inherit the raw project name, so a non-ASCII name failed entry
+        # validation and the WHOLE project creation returned 400
+        r = client.post("/api/projects", json=sample_body("中文工程"))
+        assert r.status_code == 200, r.text
+        entries = r.json()["entries"]
+        assert len(entries) == 1
+        from app.config_store import ENTRY_NAME_RE
+        assert ENTRY_NAME_RE.match(entries[0]["name"])
+        assert entries[0]["project"] == "中文工程"
+
     def test_add_duplicate_name_409(self, client):
         client.post("/api/projects", json=sample_body())
         assert client.post("/api/projects", json=sample_body()).status_code == 409
@@ -149,6 +170,12 @@ class TestProjectCrud:
     def test_delete_stops_and_syncs(self, client):
         client.post("/api/projects", json=sample_body("a", start=True))
         client.manager.calls.clear()
+        # hard protection: the auto-created entry still binds this project
+        r = client.request("DELETE", "/api/projects", json={"name": "a"})
+        assert r.status_code == 409
+        assert "入口" in r.json()["detail"]
+        # unbind (delete the entry), then the project deletes cleanly
+        assert client.request("DELETE", "/api/entries/a").status_code == 200
         r = client.request("DELETE", "/api/projects", json={"name": "a"})
         assert r.status_code == 200
         assert r.json()["projects"] == []
@@ -413,13 +440,16 @@ class TestSerenaContextEndpoint:
 
 
 class TestOauthDefaultClient:
+    """OAuth lives on ENTRIES now; adding a project auto-creates the
+    same-named entry, so projA's entry carries the OAuth block."""
+
     def _mk(self, client):
         r = client.post("/api/projects", json=sample_body())
         assert r.status_code in (200, 201), r.text
 
     def test_default_client_autocreated_and_visible(self, client):
         self._mk(client)
-        r = client.get("/api/projects/projA/oauth")
+        r = client.get("/api/entries/projA/oauth")
         assert r.status_code == 200
         body = r.json()
         d = body["default"]
@@ -428,42 +458,51 @@ class TestOauthDefaultClient:
         # default client must NOT appear in the regular clients table
         assert all(c["client_id"] != d["client_id"] for c in body["clients"])
         # second GET returns the identical pair (persisted, not re-minted)
-        again = client.get("/api/projects/projA/oauth").json()["default"]
+        again = client.get("/api/entries/projA/oauth").json()["default"]
         assert again["client_id"] == d["client_id"]
         assert again["client_secret"] == d["client_secret"]
-        # persisted to yaml with the default flag
+        # persisted to yaml with the default flag, on the ENTRY
         cfg = client.get("/api/config").json()["config"]
-        clients = cfg["projects"][0]["oauth"]["clients"]
+        clients = cfg["entries"][0]["oauth"]["clients"]
         assert any(c.get("default") and c["client_id"] == d["client_id"]
                    for c in clients)
         assert any(c["client_secret"] == d["client_secret"] for c in clients)
 
     def test_rotate_default_secret(self, client):
         self._mk(client)
-        old = client.get("/api/projects/projA/oauth").json()["default"]
-        r = client.post("/api/projects/projA/oauth/default/rotate")
+        old = client.get("/api/entries/projA/oauth").json()["default"]
+        r = client.post("/api/entries/projA/oauth/default/rotate")
         assert r.status_code == 200
         new = r.json()
         assert new["client_id"] == old["client_id"]
         assert new["client_secret"] != old["client_secret"]
         assert len(new["client_secret"]) >= 20
-        persisted = client.get("/api/projects/projA/oauth").json()["default"]
+        persisted = client.get("/api/entries/projA/oauth").json()["default"]
         assert persisted["client_secret"] == new["client_secret"]
 
     def test_default_client_cannot_be_deleted(self, client):
         self._mk(client)
-        d = client.get("/api/projects/projA/oauth").json()["default"]
-        r = client.delete(f"/api/projects/projA/oauth/clients/{d['client_id']}")
+        d = client.get("/api/entries/projA/oauth").json()["default"]
+        r = client.delete(f"/api/entries/projA/oauth/clients/{d['client_id']}")
         assert r.status_code == 400
         # still there afterwards
-        assert client.get("/api/projects/projA/oauth").json()["default"][
+        assert client.get("/api/entries/projA/oauth").json()["default"][
             "client_id"] == d["client_id"]
 
     def test_manual_add_upsert_still_works(self, client):
         self._mk(client)
-        r = client.post("/api/projects/projA/oauth/clients",
+        r = client.post("/api/entries/projA/oauth/clients",
                         json={"client_id": "gemini-phone",
                               "client_secret": "s3cret", "name": "手机"})
         assert r.status_code == 200
-        body = client.get("/api/projects/projA/oauth").json()
+        body = client.get("/api/entries/projA/oauth").json()
         assert [c["client_id"] for c in body["clients"]] == ["gemini-phone"]
+
+    def test_pairing_code_rotate(self, client):
+        self._mk(client)
+        assert client.get("/api/entries/projA/oauth").json()["pairing_code"] == ""
+        r = client.post("/api/entries/projA/oauth/pairing")
+        assert r.status_code == 200
+        code = r.json()["pairing_code"]
+        assert len(code) >= 4
+        assert client.get("/api/entries/projA/oauth").json()["pairing_code"] == code

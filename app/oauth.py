@@ -108,11 +108,17 @@ def _scheme(headers: dict, host: str) -> str:
 
 
 class OAuthState:
-    """Per-project runtime OAuth state, rebuilt from config on every settings
-    change (see ProcessManager.sync_oauth). Safe to swap atomically."""
+    """Per-entry runtime OAuth state, rebuilt from config on every settings
+    change (see ProcessManager.sync_entry_oauth). Safe to swap atomically.
+
+    Entry-scoped on purpose: the JWT signing key derives from the ENTRY
+    api_key and `project` (the token audience) is the ENTRY name, so a hot
+    pairing switch — which touches neither — keeps every issued token valid.
+    `label` is display-only (consent page) and follows the current pairing."""
 
     def __init__(self, project: str, api_key: str) -> None:
         self.project = project
+        self.label = project   # consent-page display; manager updates on switch
         self.signing_key = _derive_key(api_key)
         self.pairing_code = ""
         self.clients: dict[str, dict] = {}   # client_id -> config entry
@@ -255,7 +261,7 @@ def _authorize_redirect(state: OAuthState, params: dict, host: str,
     pairing = (form.get("pairing") or "").strip().upper().replace(" ", "")
     if not pairing or not state.pairing_code or \
             not hmac.compare_digest(pairing, state.pairing_code.upper()):
-        return _consent_page(base, {"project": state.project,
+        return _consent_page(base, {"project": state.label or state.project,
                                     "client": state.clients[cid].get("name") or cid,
                                     **params}, "配对码不正确")
     code = secrets.token_urlsafe(24)

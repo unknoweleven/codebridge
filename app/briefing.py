@@ -218,5 +218,44 @@ def build_briefing(cfg: dict, project: dict, endpoints: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_entry_briefing(cfg: dict, entry: dict, project: dict | None,
+                         endpoints: dict) -> str:
+    """Per-ENTRY briefing: same skeleton as the project briefing, but the
+    addresses and credentials are the ENTRY's and the header names the
+    entry->project pairing. Regenerated live: after a hot pairing switch the
+    next fetch already describes the new backend (agents are told to
+    re-fetch when the pairing changes)."""
+    entry_name = entry.get("name", "")
+    pname = (project or {}).get("name") or entry.get("project") or ""
+    if not pname:
+        return (
+            f"# CodeBridge Agent 接入须知 — 入口「{entry_name}」\n\n"
+            "> ⚠️ 该入口尚未配对工程 —— 请主人先在 CodeBridge 的「入口」面板"
+            "为它选择后端工程,再重新获取本须知。\n")
+    if project is None:
+        # the paired project vanished from the config (out-of-band edit):
+        # self-report instead of crashing with dict(None)
+        return (
+            f"# CodeBridge Agent 接入须知 — 入口「{entry_name}」\n\n"
+            f"> ⚠️ 该入口配对的工程「{pname}」已不存在 —— "
+            "请主人在 CodeBridge 的「入口」面板为它重新配对,"
+            "再重新获取本须知。\n")
+    enriched = dict(project)
+    enriched["api_key"] = entry.get("api_key", "")
+    text = build_briefing(cfg, enriched, endpoints)
+    lines = text.split("\n")
+    if lines and lines[0].startswith("# "):
+        lines[0] = f"# CodeBridge Agent 接入须知 — 入口「{entry_name}」→ 工程「{pname}」"
+    # insert the hot-pairing note right after the docintro line
+    for i, ln in enumerate(lines):
+        if ln.startswith("> 本文档由 CodeBridge 自动生成"):
+            lines.insert(i + 1,
+                         "> 入口与工程是热配对:入口地址/密钥/OAuth 永远不变,"
+                         "后端工程可随时切换;切换后正在进行的 MCP 会话需要"
+                         "重新 initialize,本须知内容也会变,请重新获取。")
+            break
+    return "\n".join(lines) + "\n"
+
+
 def _single(ctx: str) -> bool:
     return ctx in _SINGLE_PROJECT_CONTEXTS

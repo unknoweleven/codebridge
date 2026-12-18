@@ -17,15 +17,31 @@ def make_cfg(projects=2, frp=None, enabled=True, zrok=None):
     if zrok:
         zrok_cfg.update(zrok)
     projs = []
+    entries = []
     for i in range(projects):
+        ports = auto_ports(i)
         projs.append({
             "name": f"proj{i}",
             "path": f"/code/proj{i}",
             "enabled": enabled,
             "api_key": f"key{i}" if i == 0 else "",
-            "ports": auto_ports(i),
+            "ports": ports,
         })
-    return {"projects": projs, "ports": {"app": 8300}, "frp": frp_cfg, "zrok": zrok_cfg,
+        # mirrors the v0.6.37 adoption migration: a same-named entry per
+        # project, carrying the project's old gateway/remote ports
+        entries.append({
+            "name": f"proj{i}",
+            "enabled": True,
+            "api_key": "",
+            "project": f"proj{i}",
+            "ports": {"front_mcp": ports["gw_mcp"],
+                      "front_rest": ports["gw_rest"],
+                      "remote_mcp": ports["remote_mcp"],
+                      "remote_rest": ports["remote_rest"]},
+            "oauth": {"pairing_code": "", "clients": []},
+        })
+    return {"projects": projs, "entries": entries, "ports": {"app": 8300},
+            "frp": frp_cfg, "zrok": zrok_cfg,
             "security": {"ui_password": "", "blocked_ips": []}}
 
 
@@ -59,6 +75,7 @@ class TestFrpcToml:
         cfg["frp"]["enabled"] = True
         cfg["frp"]["server_addr"] = "frps.example.com"
         cfg["projects"][1]["enabled"] = False
+        cfg["entries"][1]["enabled"] = False
         toml = generators.render_frpc_toml(cfg)
         assert toml.count("[[proxies]]") == 2
         assert "proj1" not in toml
@@ -135,22 +152,27 @@ class TestTunnelProvider:
 class TestZrokShareCommand:
     def test_ephemeral_share_command(self):
         cfg = make_cfg(projects=1, zrok={"enabled": True})
-        cmd = generators.zrok_share_command(cfg, cfg["projects"][0], "mcp")
+        cmd = generators.zrok_share_command(cfg, cfg["entries"][0], "mcp")
         assert cmd[1:4] == ["share", "public", "--headless"]
         assert cmd[4] == "http://127.0.0.1:9201"
         assert "-n" not in cmd
 
     def test_named_share_command(self):
         cfg = make_cfg(projects=1, zrok={"enabled": True, "unique_names": True})
-        cmd = generators.zrok_share_command(cfg, cfg["projects"][0], "rest")
+        cmd = generators.zrok_share_command(cfg, cfg["entries"][0], "rest")
         assert cmd[4] == "http://127.0.0.1:8123"
         assert cmd[-2:] == ["-n", "public:cb-proj0-rest"]
 
     def test_signature_changes_with_gw_port(self):
         cfg = make_cfg(projects=1, zrok={"enabled": True})
         before = generators.zrok_signature(cfg)
-        cfg["projects"][0]["ports"]["gw_mcp"] = 9301
+        cfg["entries"][0]["ports"]["front_mcp"] = 9301
         assert generators.zrok_signature(cfg) != before
+        # per-entry diffing: touching one entry keeps the shared prefix stable
+        sig0 = generators.zrok_signature(make_cfg(projects=1, zrok={"enabled": True}))
+        two = make_cfg(projects=2, zrok={"enabled": True})
+        sig1 = generators.zrok_signature(two)
+        assert sig1.startswith(sig0 + "|")
 
 
 class TestZrokEndpoints:

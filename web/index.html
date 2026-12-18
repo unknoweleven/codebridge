@@ -78,6 +78,12 @@
   details summary { cursor:pointer; font-size:13px; color:var(--dim); text-transform:uppercase;
                     letter-spacing:.05em; user-select:none; }
   details[open] summary { margin-bottom:12px; }
+  .dot.gy { background:#5a6472; } .dot.wn { background:var(--warn); }
+  .etable-wrap { overflow-x:auto; }
+  .etable th, .etable td { vertical-align:middle; }
+  .etable .eaddr { font-size:11px; padding:5px 6px; border:1px solid var(--line);
+    border-radius:6px; background:var(--bg); color:var(--fg); width:230px; }
+  .etable select { width:auto; min-width:110px; padding:5px 6px; font-size:12px; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
            background:var(--accent); color:#fff; padding:8px 18px; border-radius:6px;
            font-size:13px; display:none; z-index:99; }
@@ -97,6 +103,23 @@
   <div class="sub">Serena 语义引擎 · mcpo REST 网关 · frp / zrok 公网隧道 — 每个工程独立 MCP / REST 双入口</div>
 
   <div id="envstrip"></div>
+
+  <details id="entryBox" open>
+    <summary>入口 — Agent 连接的大门(地址与密钥属于入口;配对决定后面接哪个工程)</summary>
+    <div class="hint">入口与工程解耦:每个入口有固定地址和密钥,下拉切换配对的工程即可<b>热切换</b> —— 地址、密钥、已发的 OAuth token 都不变;切换后进行中的 MCP 会话需重新 initialize。入口名创建后不可改,想换名请删除重建。</div>
+    <div class="etable-wrap"><table class="etable" id="entry_table"></table></div>
+    <div class="row" style="margin-top:10px;align-items:flex-end">
+      <div style="flex:1;min-width:160px"><label>入口名称(小写字母/数字/-/_,1~32 位,创建后不可改)</label>
+        <input type="text" id="ne_name" spellcheck="false"
+               oninput="this.value=this.value.replace(/[^a-zA-Z0-9_-]/g,'').toLowerCase()"></div>
+      <div style="flex:1;min-width:160px"><label>初始配对工程(可留空,之后随时切)</label>
+        <select id="ne_project"></select></div>
+      <div style="flex:0"><button onclick="addEntry()">添加入口</button></div>
+    </div>
+    <div class="hint" id="entry_msg" style="margin-top:6px"></div>
+  </details>
+
+  <h2 style="margin:18px 0 10px">工程</h2>
   <div id="cards" class="cards"></div>
   <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
 
@@ -202,7 +225,7 @@
     <label>Serena 工具集（context）</label>
     <select id="np_context"></select>
     <div class="check"><input type="checkbox" id="np_start" checked><span>添加后立即启动</span></div>
-    <div class="hint" style="margin-top:8px">端口将按顺序自动分配（Serena 9121+、mcpo 8200+、网关 9201+/8123+、隧道 19201+/18123+），可在添加后修改。</div>
+    <div class="hint" style="margin-top:8px">端口将按顺序自动分配;同时自动创建一个<b>同名入口</b>(Agent 直连地址 9501+ / 隧道 19701+),地址与密钥都由入口管理。</div>
     <div class="hint">更多 Serena 选项（运行模式、工具超时、只读、工具裁剪、忽略路径）：工程卡片 →「端口」→「Serena 高级配置」。</div>
     <div class="foot">
       <button class="ghost" onclick="closeModal('m_add')">取消</button>
@@ -226,44 +249,14 @@
       <div><label>隧道远端 MCP 端口</label><input type="number" id="pt_rmcp"></div>
       <div><label>隧道远端 REST 端口</label><input type="number" id="pt_rrest"></div>
     </div>
-    <label>API Key（Bearer 鉴权密钥，保护网关与公网入口）</label>
+    <label>内部 API Key(mcpo 内部跳转鉴权;agent 直连用的是入口密钥,见入口行的「鉴权」)</label>
     <div style="display:flex;gap:6px">
       <input type="text" id="pt_key" placeholder="留空 = 无鉴权（不推荐）">
       <button class="small ghost" style="flex:none;align-self:center"
               onclick="genKey('pt_key')">随机生成</button>
     </div>
-    <div class="hint">这就是 Agent 须知里 <b>Authorization: Bearer &lt;这里&gt;</b> 的值；保存后正在运行的工程会自动重启并立即用新密钥，须知同步更新。</div>
-    <details id="pt_oauth" style="margin-top:8px">
-      <summary style="cursor:pointer;font-weight:600">OAuth 客户端（Gemini Apps 等只支持 OAuth 的客户端）</summary>
-      <div class="hint" style="margin-top:6px"><b>配对码</b> = 授权同意页的「门禁」：新客户端在浏览器授权页里必须输入它才能连上。只在你自己授权时使用，不要告诉别人。</div>
-      <div style="display:flex;gap:6px">
-        <input type="text" id="pt_pairing" readonly placeholder="尚未生成（点右侧生成）">
-        <button class="small ghost" style="flex:none;align-self:center"
-                onclick="rotatePairing()">生成/换新</button>
-      </div>
-            <div style="margin-top:10px">
-        <label style="font-weight:600">默认客户端(开箱即用,可直接填到任何客户端)</label>
-        <div style="display:flex;gap:6px;margin-top:4px">
-          <input type="text" id="pt_def_id" readonly style="flex:1;min-width:150px" placeholder="client_id">
-          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:4px">
-          <input type="text" id="pt_def_secret" readonly style="flex:1;min-width:150px" placeholder="client_secret">
-          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
-          <button class="small ghost" style="flex:none" onclick="rotateOauthDefault()">换一个 secret</button>
-        </div>
-        <div class="hint">这对手动填 client_id / client_secret 的客户端或脚本 agent 使用;Gemini 走自动注册(DCR)时不需要它。换 secret 后旧凭据立即失效。</div>
-      </div>
-      <div id="pt_oauth_clients" style="margin-top:8px"></div>
-      <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
-        <input type="text" id="pt_oc_name" placeholder="备注名（如 手机的 Gemini）" style="flex:1;min-width:120px">
-        <input type="text" id="pt_oc_id" placeholder="client_id（4~64 位字母数字-_）" style="flex:1;min-width:120px">
-        <input type="text" id="pt_oc_secret" placeholder="client_secret（留空=仅 PKCE 公共客户端）" style="flex:1;min-width:120px">
-        <button class="small" style="flex:none;align-self:center"
-                onclick="addOauthClient()">添加</button>
-      </div>
-      <div class="hint">Gemini Apps 走「动态客户端注册」，连接时会自动出现在上面的表里，无需手动添加；手动添加用于脚本或自写 agent。</div>
-    </details>
+    <div class="hint">工程内部的转发密钥;agent 真正要填的是入口的 API Key(入口行的「鉴权」)。保存后正在运行的工程会自动重启。</div>
+    <div class="hint" style="margin-top:8px">OAuth 客户端与配对码已改由<b>入口</b>管理:点入口行的「鉴权」查看(API Key 也在那里)。</div>
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
@@ -323,6 +316,51 @@
     <div class="foot">
       <button class="ghost" onclick="copyBriefing()">一键复制全文</button>
       <button onclick="closeModal('m_brief')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="m_eauth">
+  <div class="modal">
+    <h3>入口鉴权 — <span id="et_name"></span></h3>
+    <label>API Key(Bearer 鉴权密钥 —— agent 连接此入口时用;保存后立即生效,Agent 须知需同步)</label>
+    <div style="display:flex;gap:6px">
+      <input type="text" id="et_key">
+      <button class="small ghost" style="flex:none;align-self:center" onclick="genKey('et_key')">随机生成</button>
+      <button class="small" style="flex:none;align-self:center" onclick="saveEntryKey()">保存密钥</button>
+    </div>
+    <div class="hint">入口密钥只把守大门;入口会自动把它换成配对工程的内部密钥再转发,agent 无感知。留空 = 无鉴权(不推荐)。</div>
+    <details id="et_oauth" style="margin-top:8px">
+      <summary style="cursor:pointer;font-weight:600">OAuth 客户端(Gemini Apps 等只支持 OAuth 的客户端)</summary>
+      <div class="hint" style="margin-top:6px"><b>配对码</b> = 授权同意页的「门禁」:新客户端在浏览器授权页里必须输入它才能连上。只在你自己授权时使用,不要告诉别人。</div>
+      <div style="display:flex;gap:6px">
+        <input type="text" id="et_pairing" readonly placeholder="尚未生成(点右侧生成)">
+        <button class="small ghost" style="flex:none;align-self:center" onclick="rotateEntryPairing()">生成/换新</button>
+      </div>
+      <div style="margin-top:10px">
+        <label style="font-weight:600">默认客户端(开箱即用,可直接填到任何客户端)</label>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <input type="text" id="et_def_id" readonly style="flex:1;min-width:150px" placeholder="client_id">
+          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <input type="text" id="et_def_secret" readonly style="flex:1;min-width:150px" placeholder="client_secret">
+          <button class="small ghost" style="flex:none" onclick="copyEp(this)">复制</button>
+          <button class="small ghost" style="flex:none" onclick="rotateEntryOauthDefault()">换一个 secret</button>
+        </div>
+        <div class="hint">这对手动填 client_id / client_secret 的客户端或脚本 agent 使用;Gemini 走自动注册(DCR)时不需要它。换 secret 后旧凭证立即失效。</div>
+      </div>
+      <div id="et_oauth_clients" style="margin-top:8px"></div>
+      <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+        <input type="text" id="et_oc_name" placeholder="备注名(如 手机的 Gemini)" style="flex:1;min-width:120px">
+        <input type="text" id="et_oc_id" placeholder="client_id(4~64 位字母数字-_)" style="flex:1;min-width:120px">
+        <input type="text" id="et_oc_secret" placeholder="client_secret(留空=仅 PKCE 公共客户端)" style="flex:1;min-width:120px">
+        <button class="small" style="flex:none;align-self:center" onclick="addEntryOauthClient()">添加</button>
+      </div>
+      <div class="hint">Gemini Apps 走「动态客户端注册」,连接时会自动出现在上面的表里,无需手动添加;手动添加用于脚本或自写 agent。</div>
+    </details>
+    <div class="foot">
+      <button class="ghost" onclick="closeModal('m_eauth')">关闭</button>
     </div>
   </div>
 </div>
@@ -453,6 +491,8 @@ async function boot() {
 async function loadConfig() {
   CFG = await jget("/api/config");
   renderCards();
+  renderEntries();
+  fillEntryProjectSelect();
   fillTunnelForm();
   renderExtList();
   fillBlocked();
@@ -801,7 +841,10 @@ function renderCards() {
   box.innerHTML = projects.map(p => {
     const st = p.status || {};
     const ready = st.ready || {};
-    const ep = p.endpoints || {};
+    const bound = (CFG.entries || []).filter(e => e.project === p.name);
+    const boundLine = bound.length
+      ? `大门:入口 ${bound.map(b => esc(b.name)).join("、")}(地址 / 密钥 / 测试在「入口」区)`
+      : "没有入口绑定 —— 到「入口」区新建或把某个入口配对到本工程,才能从外部访问";
     const running = st.serena || st.mcpo;
     let readyBadge = "";
     if (running) {
@@ -827,22 +870,12 @@ function renderCards() {
         <span class="svc"><span class="dot ${st.mcpo_ok ? "on" : "off"}"></span>mcpo</span>
         <span class="svc"><span class="dot ${st.gateway ? "on" : "off"}"></span>网关</span>
       </div>
-      <div class="ep"><label>MCP</label><input type="text" readonly value="${esc(ep.mcp || "")}">
-        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="ep"><label>REST</label><input type="text" readonly value="${esc(ep.rest || "")}">
-        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="ep"><label>文档</label><input type="text" readonly value="${esc(ep.docs || "")}">
-        <button class="small ghost" onclick="copyEp(this)">复制</button></div>
-      <div class="hint">${ep.tunnel_pending
-        ? "⚠️ 公网地址未就绪（zrok 隧道建立后自动换成公网地址）——下面先显示本机地址"
-        : (ep.via_tunnel ? "经公网隧道访问" : "仅本机访问（隧道未启用）")}${p.api_key ? " · 已启用鉴权：请求头需带 <b>Authorization: Bearer &lt;api_key&gt;</b>" : " · 未设 api_key，任何能连到此端口的人都可以访问"}</div>
+      <div class="hint">${boundLine}</div>
       <div class="actions">
         ${running
           ? `<button class="small danger" onclick="stopProject('${esc(p.name)}')">停止</button>`
           : `<button class="small" onclick="startProject('${esc(p.name)}')">启动</button>`}
         <button class="small ghost" onclick="openBriefing('${esc(p.name)}')">Agent 须知</button>
-        <button class="small ghost" onclick="testProject('${esc(p.name)}','mcp')">测 MCP</button>
-        <button class="small ghost" onclick="testProject('${esc(p.name)}','rest')">测 REST</button>
         <button class="small ghost" onclick="openLogs('${esc(p.name)}')">日志</button>
         <button class="small ghost" onclick="openPorts('${esc(p.name)}')">设置</button>
         <button class="small ghost danger" onclick="deleteProject('${esc(p.name)}')">删除</button>
@@ -903,7 +936,16 @@ async function refreshStatus() {
         : { serena: false, mcpo: false, gateway: false,
             serena_ok: false, mcpo_ok: false, ready: {} };
     }
+    for (const e of CFG.entries || []) {
+      const fresh = (st.entry_endpoints || {})[e.name];
+      if (fresh) e.endpoints = fresh;
+      const s = (st.entries || {})[e.name];
+      e.runtime = s ? { ...(e.runtime || {}), ...s }
+        : { state: e.enabled === false ? "disabled" : "stopped", error: "",
+            project: e.project, enabled: e.enabled !== false, gateway: false };
+    }
     renderCards();
+    renderEntries();
   } catch (e) { /* transient */ }
 }
 
@@ -916,6 +958,237 @@ function renderZrokUrls(urls) {
     return `<div class="hint">${esc(n)}：MCP <input type="text" readonly value="${esc((u.mcp || "") + "/mcp")}">` +
            ` REST <input type="text" readonly value="${esc(u.rest || "")}"></div>`;
   }).join("");
+}
+
+// ---------------- entry pool(v0.6.37):doors separate from projects ----------------
+const ENTRY_STATE_LABEL = {
+  ok: ["on", "正常"], starting: ["wn", "启动中…"], stopped: ["wn", "后端未启动"],
+  backend_down: ["off", "后端已退出"], unpaired: ["gy", "未配对"],
+  missing: ["gy", "工程不存在"], disabled: ["gy", "已停用"], error: ["off", "网关失败"],
+};
+
+function entryLamp(e) {
+  const rt = e.runtime || {};
+  const stt = rt.state || (e.enabled === false ? "disabled" : "stopped");
+  const pair = ENTRY_STATE_LABEL[stt] || ["gy", stt];
+  return `<span class="svc" title="${esc(rt.error || "")}">` +
+    `<span class="dot ${pair[0]}"></span>${pair[1]}</span>`;
+}
+
+function renderEntries() {
+  const t = $("entry_table");
+  const entries = CFG.entries || [];
+  if (!entries.length) {
+    t.innerHTML = '<tr><td class="hint">还没有入口。升级后每个工程会自动生成同名入口;也可以在下面手动添加。</td></tr>';
+    return;
+  }
+  const projs = CFG.projects || [];
+  t.innerHTML = `
+    <tr><th>状态</th><th>入口</th><th>MCP 地址</th><th>REST 地址</th><th>配对工程</th><th>操作</th></tr>` +
+    entries.map(e => {
+      const ep = e.endpoints || {};
+      const en = esc(e.name);
+      const opts = ['<option value="">未配对</option>'].concat(
+        projs.map(pr => `<option value="${esc(pr.name)}" ${e.project === pr.name ? "selected" : ""}>${esc(pr.name)}</option>`)
+      ).join("");
+      return `
+    <tr data-entry="${en}">
+      <td>${entryLamp(e)}</td>
+      <td><b>${en}</b>${e.enabled === false ? ' <span class="badge warn">停用</span>' : ""}</td>
+      <td><input class="eaddr" type="text" readonly value="${esc(ep.mcp || "")}">
+          <button class="small ghost" onclick="copyEp(this)">复制</button></td>
+      <td><input class="eaddr" type="text" readonly value="${esc(ep.rest || "")}">
+          <button class="small ghost" onclick="copyEp(this)">复制</button></td>
+      <td><select onchange="setEntryPairing('${en}', this.value)">${opts}</select></td>
+      <td>
+        <button class="small ghost" onclick="testEntry('${en}','mcp')">测 MCP</button>
+        <button class="small ghost" onclick="testEntry('${en}','rest')">测 REST</button>
+        <button class="small ghost" onclick="openEntryBriefing('${en}')">须知</button>
+        <button class="small ghost" onclick="openEntryAuth('${en}')">鉴权</button>
+        <button class="small ghost" onclick="openEntryLogs('${en}')">日志</button>
+        <button class="small ghost" onclick="toggleEntry('${en}', ${e.enabled === false})">${e.enabled === false ? "启用" : "停用"}</button>
+        <button class="small ghost danger" onclick="delEntry('${en}')">删除</button>
+      </td>
+    </tr>`;
+    }).join("");
+}
+
+function fillEntryProjectSelect() {
+  const sel = $("ne_project");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">不配对</option>' +
+    (CFG.projects || []).map(pr => `<option value="${esc(pr.name)}">${esc(pr.name)}</option>`).join("");
+  if (cur) sel.value = cur;
+}
+
+async function addEntry() {
+  const name = $("ne_name").value.trim();
+  if (!name) { $("entry_msg").textContent = "请填写入口名称"; return; }
+  try {
+    const d = await jpost("/api/entries", { name, project: $("ne_project").value });
+    CFG.entries = d.entries;
+    $("ne_name").value = "";
+    $("entry_msg").textContent = "";
+    renderEntries();
+    renderCards();
+    toast(`入口 ${name} 已添加`);
+  } catch (e) { $("entry_msg").textContent = "添加失败: " + e.message; }
+}
+
+async function setEntryPairing(name, project) {
+  try {
+    const d = await jput(`/api/entries/${encodeURIComponent(name)}/pairing`, { project });
+    CFG.entries = d.entries;
+    renderEntries();
+    renderCards();
+    toast(d.note || "已切换配对", 6000);
+  } catch (e) { toast("切换失败: " + e.message); renderEntries(); }
+}
+
+async function toggleEntry(name, currentlyOff) {
+  try {
+    const d = await jput(`/api/entries/${encodeURIComponent(name)}`, { enabled: currentlyOff });
+    CFG.entries = d.entries;
+    renderEntries();
+    renderCards();
+    toast(currentlyOff ? "入口已启用" : "入口已停用");
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function delEntry(name) {
+  if (!confirm(`确定删除入口「${name}」?地址与密钥立即失效,正在用这个入口的 agent 会断开。`)) return;
+  try {
+    const d = await jdel(`/api/entries/${encodeURIComponent(name)}`);
+    CFG.entries = d.entries;
+    renderEntries();
+    renderCards();
+    toast("已删除 " + name);
+  } catch (e) { toast("删除失败: " + e.message); }
+}
+
+async function testEntry(name, kind) {
+  toast("测试中…");
+  try {
+    const d = await jpost("/api/entries/test", { name, kind });
+    if (kind === "mcp") {
+      showToolsModal(`入口「${name}」MCP 测试`, d.local || d);
+      if (!d.ok && d.summary) toast(`MCP 有问题 — ${d.summary}`, 8000);
+    } else {
+      toast(`${kind.toUpperCase()} ${d.ok ? "通过" : "有问题"} — ${d.summary}`, 8000);
+    }
+  } catch (e) { toast(`测试失败: ${e.message}`); }
+}
+
+function openEntryBriefing(name) {
+  $("bf_name").textContent = "入口 " + name;
+  $("bf_body").textContent = "加载中…";
+  briefText = "";
+  fetch(`/api/entries/${encodeURIComponent(name)}/briefing`)
+    .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(d => { briefText = d.briefing; $("bf_body").textContent = briefText; })
+    .catch(e => { $("bf_body").textContent = "加载失败:" + e; });
+  openModal("m_brief");
+}
+
+function openEntryLogs(name) {
+  const comps = ["gateway"];
+  if (CFG && CFG.config && CFG.config.zrok && CFG.config.zrok.enabled)
+    comps.push("zrok_mcp", "zrok_rest");
+  const labels = { gateway: "访问记录", zrok_mcp: "zrok MCP", zrok_rest: "zrok REST" };
+  currentLogs = { entry: name, project: "", comps, comp: "gateway" };
+  $("lg_name").textContent = "入口 " + name;
+  $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
+    `<button class="small ghost" data-comp="${c}" onclick="switchLog('${c}')">${labels[c] || c}</button>`).join("");
+  switchLog("gateway");
+  openModal("m_logs");
+}
+
+let currentEauth = "";
+function openEntryAuth(name) {
+  const e = (CFG.entries || []).find(x => x.name === name);
+  if (!e) return;
+  currentEauth = name;
+  $("et_name").textContent = name;
+  $("et_key").value = e.api_key || "";
+  loadEntryOauth(name);
+  openModal("m_eauth");
+}
+
+async function saveEntryKey() {
+  try {
+    const d = await jput(`/api/entries/${encodeURIComponent(currentEauth)}`,
+                         { api_key: $("et_key").value.trim() });
+    CFG.entries = d.entries;
+    renderEntries();
+    toast("密钥已保存并立即生效 — Agent 须知请同步更新");
+  } catch (e) { toast("保存失败: " + e.message); }
+}
+
+async function loadEntryOauth(name) {
+  try {
+    const d = await jget(`/api/entries/${encodeURIComponent(name)}/oauth`);
+    $("et_pairing").value = d.pairing_code || "";
+    $("et_def_id").value = (d.default || {}).client_id || "";
+    $("et_def_secret").value = (d.default || {}).client_secret || "";
+    renderEntryOauthClients(name, d.clients || []);
+  } catch (e) { $("et_oauth_clients").innerHTML = `<span class="msg">加载失败:${esc(String(e))}</span>`; }
+}
+
+function renderEntryOauthClients(name, clients) {
+  const el = $("et_oauth_clients");
+  if (!clients.length) {
+    el.innerHTML = '<div class="hint">还没有客户端。Gemini 连接后会自动出现。</div>';
+    return;
+  }
+  el.innerHTML = clients.map(c => `
+    <div style="display:flex;gap:6px;align-items:center;padding:3px 0">
+      <span style="flex:1">${esc(c.name || "(未命名)")} <span class="msg">${esc(c.client_id)}</span>
+        <span class="msg">${c.kind === "dcr" ? "自动注册" : "手动"}${c.linked ? " · 已授权" : ""}</span></span>
+      <button class="small ghost" onclick="delEntryOauthClient('${esc(name)}','${esc(c.client_id)}')">吊销</button>
+    </div>`).join("");
+}
+
+async function rotateEntryPairing() {
+  try {
+    const d = await jpost(`/api/entries/${encodeURIComponent(currentEauth)}/oauth/pairing`, {});
+    $("et_pairing").value = d.pairing_code || "";
+    toast("配对码已更新");
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function rotateEntryOauthDefault() {
+  if (!confirm("换一个新的 client_secret?旧 secret 立即失效,已填到其它客户端的地方需要重新填。")) return;
+  try {
+    const d = await jpost(`/api/entries/${encodeURIComponent(currentEauth)}/oauth/default/rotate`, {});
+    $("et_def_id").value = d.client_id || "";
+    $("et_def_secret").value = d.client_secret || "";
+    toast("client_secret 已换新,旧凭证立即失效");
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function addEntryOauthClient() {
+  const cid = $("et_oc_id").value.trim();
+  if (!cid) { toast("请填写 client_id"); return; }
+  try {
+    await jpost(`/api/entries/${encodeURIComponent(currentEauth)}/oauth/clients`, {
+      client_id: cid,
+      client_secret: $("et_oc_secret").value.trim(),
+      name: $("et_oc_name").value.trim(),
+    });
+    $("et_oc_id").value = ""; $("et_oc_secret").value = ""; $("et_oc_name").value = "";
+    await loadEntryOauth(currentEauth);
+    toast("已添加");
+  } catch (e) { toast("失败: " + e.message); }
+}
+
+async function delEntryOauthClient(name, clientId) {
+  if (!confirm(`吊销 ${clientId}?其存量令牌立即失效。`)) return;
+  try {
+    await jdel(`/api/entries/${encodeURIComponent(name)}/oauth/clients/${encodeURIComponent(clientId)}`);
+    await loadEntryOauth(name);
+    toast("已吊销");
+  } catch (e) { toast("失败: " + e.message); }
 }
 
 async function startAll() {
@@ -1010,21 +1283,6 @@ async function stopProject(name) {
   refreshStatus();
 }
 
-async function testProject(name, kind) {
-  toast("测试中…");
-  try {
-    const d = await jpost("/api/projects/test", { name, kind });
-    if (kind === "mcp") {
-      // the MCP entry serves the aggregated hub: show the actual tool table
-      // (Serena原名 + 外部前缀名) instead of just a count
-      showToolsModal(`工程「${name}」MCP 入口测试`, d.local || d);
-      if (!d.ok && d.summary) toast(`MCP 有问题 — ${d.summary}`, 8000);
-    } else {
-      toast(`${kind.toUpperCase()} ${d.ok ? "通过" : "有问题"} — ${d.summary}`, 8000);
-    }
-  } catch (e) { toast(`测试失败: ${e.message}`); }
-}
-
 async function deleteProject(name) {
   if (!confirm(`确定删除工程「${name}」？进程会停止，配置一并移除。`)) return;
   await jdel("/api/projects", { name });
@@ -1049,7 +1307,6 @@ function openPorts(name) {
     "；更换后保存即重启该工程生效。";
   $("pt_key").value = p.api_key || "";
   renderPortExtChoices(p);
-  loadOauth(name);
   $("pt_mode").value = p.serena_mode || "";
   $("pt_tooltimeout").value = p.serena_tool_timeout ?? "";
   $("pt_loglevel").value = p.serena_log_level || "";
@@ -1094,76 +1351,6 @@ async function submitPorts() {
     refreshStatus();
     toast("已保存，工程重启中…");
   } catch (e) { toast("保存失败: " + e.message); }
-}
-
-async function loadOauth(name) {
-  try {
-    const d = await jget(`/api/projects/${encodeURIComponent(name)}/oauth`);
-    $("pt_pairing").value = d.pairing_code || "";
-    const def = d.default || {};
-    $("pt_def_id").value = def.client_id || "";
-    $("pt_def_secret").value = def.client_secret || "";
-    renderOauthClients(name, d.clients || []);
-  } catch (e) { $("pt_oauth_clients").innerHTML = `<span class="msg">加载失败：${esc(String(e))}</span>`; }
-}
-
-function renderOauthClients(name, clients) {
-  const el = $("pt_oauth_clients");
-  if (!clients.length) {
-    el.innerHTML = '<div class="hint">还没有客户端。Gemini 连接后会自动出现。</div>';
-    return;
-  }
-  el.innerHTML = clients.map(c => `
-    <div style="display:flex;gap:6px;align-items:center;padding:3px 0">
-      <span style="flex:1">${esc(c.name || "(未命名)")} <span class="msg">${esc(c.client_id)}</span>
-        <span class="msg">${c.kind === "dcr" ? "自动注册" : "手动"}${c.linked ? " · 已授权" : ""}</span></span>
-      <button class="small ghost" onclick="delOauthClient('${esc(name)}','${esc(c.client_id)}')">吊销</button>
-    </div>`).join("");
-}
-
-async function rotatePairing() {
-  const { project } = currentPorts;
-  try {
-    const d = await jpost(`/api/projects/${encodeURIComponent(project)}/oauth/pairing`, {});
-    $("pt_pairing").value = d.pairing_code || "";
-    toast("配对码已更新");
-  } catch (e) { toast("失败: " + e.message); }
-}
-
-async function rotateOauthDefault() {
-  const { project } = currentPorts;
-  if (!confirm("换一个新的 client_secret?旧 secret 立即失效,已填到其它客户端的地方需要重新填。")) return;
-  try {
-    const d = await jpost(`/api/projects/${encodeURIComponent(project)}/oauth/default/rotate`, {});
-    $("pt_def_id").value = d.client_id || "";
-    $("pt_def_secret").value = d.client_secret || "";
-    toast("client_secret 已换新,旧凭据立即失效");
-  } catch (e) { toast("失败: " + e.message); }
-}
-
-async function addOauthClient() {
-  const { project } = currentPorts;
-  const cid = $("pt_oc_id").value.trim();
-  if (!cid) { toast("请填写 client_id"); return; }
-  try {
-    await jpost(`/api/projects/${encodeURIComponent(project)}/oauth/clients`, {
-      client_id: cid,
-      client_secret: $("pt_oc_secret").value.trim(),
-      name: $("pt_oc_name").value.trim(),
-    });
-    $("pt_oc_id").value = ""; $("pt_oc_secret").value = ""; $("pt_oc_name").value = "";
-    await loadOauth(project);
-    toast("已添加");
-  } catch (e) { toast("失败: " + e.message); }
-}
-
-async function delOauthClient(name, clientId) {
-  if (!confirm(`吊销 ${clientId}？其存量令牌立即失效。`)) return;
-  try {
-    await jdel(`/api/projects/${encodeURIComponent(name)}/oauth/clients/${encodeURIComponent(clientId)}`);
-    await loadOauth(name);
-    toast("已吊销");
-  } catch (e) { toast("失败: " + e.message); }
 }
 
 let briefText = "";
@@ -1221,7 +1408,10 @@ async function switchLog(comp) {
   document.querySelectorAll("#lg_tabs button").forEach(b =>
     b.style.borderColor = b.dataset.comp === comp ? "var(--accent)" : "var(--line)");
   try {
-    const res = await jget(`/api/logs?project=${encodeURIComponent(currentLogs.project)}&comp=${comp}`);
+    const qs = currentLogs.entry
+      ? `entry=${encodeURIComponent(currentLogs.entry)}&comp=${comp}`
+      : `project=${encodeURIComponent(currentLogs.project)}&comp=${comp}`;
+    const res = await jget(`/api/logs?${qs}`);
     $("lg_body").textContent = res.lines.length ? res.lines.join("\n")
       : (comp.startsWith("zrok")
         ? "（暂无日志 —— zrok 只在隧道启用且工程开启时才有输出；分享建立后这里会出现公网 URL）"

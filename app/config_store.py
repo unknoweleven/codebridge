@@ -13,6 +13,31 @@ from .paths import base_dir
 CONFIG_FILE = base_dir() / "config.yaml"
 
 PROJECT_PORT_KEYS = ("serena", "mcpo_internal", "gw_mcp", "gw_rest", "remote_mcp", "remote_rest")
+
+# Entry pool (v0.6.37): public "doors" decoupled from projects. Each entry
+# listens on its own front ports, carries its own api_key/OAuth block, and is
+# HOT-paired to any project (switching takes effect per request, URLs and
+# credentials never change). Entry "ports" reuse the legacy per-project
+# gateway/remote keys so migrated entries take over the exact addresses
+# existing agents already use.
+ENTRY_PORT_KEYS = ("front_mcp", "front_rest", "remote_mcp", "remote_rest")
+ENTRY_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+ENTRY_MAX = 8
+
+
+def default_entry_ports(index: int, overrides: dict | None = None,
+                        frp: dict | None = None) -> dict:
+    frp = frp or {}
+    ports = {
+        "front_mcp": 9501 + index,
+        "front_rest": 9502 + index,
+        "remote_mcp": (frp.get("remote_base_mcp") or 19201) + 500 + index,
+        "remote_rest": (frp.get("remote_base_rest") or 18123) + 500 + index,
+    }
+    for key, value in (overrides or {}).items():
+        if value:
+            ports[key] = value
+    return {key: ports[key] for key in ENTRY_PORT_KEYS}
 DEFAULT_SERENA_CONTEXT = "claude-code"
 SERENA_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
@@ -57,6 +82,10 @@ DEFAULTS: dict[str, Any] = {
     # name: tool prefix + identifier; transport: "http" (streamable URL) or
     # "stdio" (subprocess command); project-level mcp_servers lists pick names
     "mcp_servers": [],
+    # public entry pool, decoupled from projects (v0.6.37); entries are
+    # migrated from the legacy per-project gateways exactly once (entry_pool)
+    "entries": [],
+    "entry_pool": False,
 }
 
 MCP_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
@@ -137,6 +166,132 @@ def auto_ports(index: int, overrides: dict | None = None, frp: dict | None = Non
     return {key: ports[key] for key in PROJECT_PORT_KEYS}
 
 
+def validate_entries(cfg: dict) -> list[str]:
+    """Entry pool validation: names, uniqueness, slug collisions (they become
+    zrok reserved names / frp proxy names), pairing references, port conflicts."""
+    errors: list[str] = []
+    entries = cfg.get("entries") or []
+    if len(entries) > ENTRY_MAX:
+        errors.append(f"入口数量超过上限({len(entries)} > {ENTRY_MAX})")
+    project_names = {p.get("name") for p in cfg.get("projects") or []}
+    seen_names: set[str] = set()
+    seen_slugs: dict[str, str] = {}
+    seen_local: dict[int, str] = {}
+    seen_remote: dict[int, str] = {}
+    # project ports occupy the local/remote space too — EXCEPT the legacy
+    # gateway/remote keys: after entry-pool adoption nothing listens on them
+    # anymore (migrated entries took those exact ports over), so counting
+    # them would false-positive every migrated entry
+    legacy_keys = {"gw_mcp", "gw_rest", "remote_mcp", "remote_rest"}
+    for p in cfg.get("projects") or []:
+        for key, value in (p.get("ports") or {}).items():
+            if not value or key in legacy_keys:
+                continue
+            if key.startswith("remote_"):
+                seen_remote.setdefault(value, f"工程 {p.get('name')}.{key}")
+            else:
+                seen_local.setdefault(value, f"工程 {p.get('name')}.{key}")
+    seen_local[cfg["ports"]["app"]] = "app"
+    for e in entries:
+        name = (e.get("name") or "").strip()
+        if not name:
+            errors.append("有一个入口缺名称")
+            continue
+        if not ENTRY_NAME_RE.match(name):
+            errors.append(
+                f"入口名称 '{name}' 不合法:只能用字母/数字/下划线/连字符(1~32 位);"
+                "入口名创建后不可改,想换名请删除重建")
+        if name in seen_names:
+            errors.append(f"入口名称重复: {name}")
+        seen_names.add(name)
+        slug = slugify(name)
+        if slug in seen_slugs:
+            errors.append(
+                f"入口 '{name}' 与入口 '{seen_slugs[slug]}' 的公网名冲突"
+                f"(都是 {slug})——请换个名字")
+        else:
+            seen_slugs[slug] = name
+        paired = e.get("project") or ""
+        if paired and paired not in project_names:
+            errors.append(f"入口 {name}: 配对的工程 '{paired}' 不存在")
+        for key, value in (e.get("ports") or {}).items():
+            if not value:
+                continue
+            if key.startswith("remote_"):
+                if value in seen_remote:
+                    errors.append(
+                        f"入口 {name}: 远程端口 {key}={value} 与 "
+                        f"{seen_remote[value]} 冲突")
+                else:
+                    seen_remote[value] = f"入口 {name}.{key}"
+            else:
+                if value in seen_local:
+                    errors.append(
+                        f"入口 {name}: 本地端口 {key}={value} 与 "
+                        f"{seen_local[value]} 冲突")
+                else:
+                    seen_local[value] = f"入口 {name}.{key}"
+    return errors
+
+
+def derive_entry_name(project_name: str, existing_entries: list,
+                      index: int = 0) -> str:
+    """Pick a legal, unique entry name for a project (auto-created door).
+
+    Preference order: the project name itself (upgrade continuity), its
+    slugified form, the same with a -entry-N suffix, and finally generic
+    entry-N names. Guarantees the result matches ENTRY_NAME_RE, is <=32
+    chars, does not collide with an existing entry name and its slug does
+    not collide either (slugs become zrok/frp public names).
+    """
+    taken = {(e.get("name") or "").strip() for e in existing_entries or []}
+    taken_slugs = {slugify(t) for t in taken if t}
+
+    def ok(cand: str) -> bool:
+        return (cand and len(cand) <= 32 and ENTRY_NAME_RE.match(cand)
+                and cand not in taken and slugify(cand) not in taken_slugs)
+
+    base = (project_name or "").strip()
+    for cand in (base, slugify(base)):
+        if ok(cand):
+            return cand
+        for k in range(1, 100):
+            suffix = f"-entry-{k}"
+            if ok(cand[:32 - len(suffix)] + suffix):
+                return cand[:32 - len(suffix)] + suffix
+    n = index + 1
+    while True:
+        cand = f"entry-{n}"
+        if ok(cand):
+            return cand
+        n += 1
+
+
+def alloc_entry_ports(cfg: dict, overrides: dict | None = None,
+                      frp: dict | None = None) -> dict:
+    """Allocate a free front/remote port quadruple for a NEW entry, skipping
+    every port already used by projects and entries."""
+    used = {cfg["ports"]["app"]}
+    for p in cfg.get("projects") or []:
+        used.update(v for v in (p.get("ports") or {}).values() if v)
+    for e in cfg.get("entries") or []:
+        used.update(v for v in (e.get("ports") or {}).values() if v)
+    bases = {"front_mcp": 9501, "front_rest": 9502,
+             "remote_mcp": (frp or {}).get("remote_base_mcp") or 19201 + 500,
+             "remote_rest": (frp or {}).get("remote_base_rest") or 18123 + 500}
+    out = {}
+    for key, base in bases.items():
+        if overrides and overrides.get(key):
+            out[key] = overrides[key]
+            continue
+        port = base
+        while port in used:
+            port += 1
+        used.add(port)
+        out[key] = port
+    return {k: out[k] for k in ENTRY_PORT_KEYS}
+
+
 def validate(cfg: dict) -> list[str]:
     errors: list[str] = []
     frp = cfg["frp"]
@@ -145,6 +300,7 @@ def validate(cfg: dict) -> list[str]:
         errors.append("frp and zrok tunnels are both enabled; enable only one")
     errors += validate_mcp_servers(cfg)
     errors += validate_oauth(cfg)
+    errors += validate_entries(cfg)
     seen_local: dict[int, str] = {cfg["ports"]["app"]: "app"}
     seen_remote: dict[int, str] = {}
     names: set[str] = set()
@@ -238,6 +394,44 @@ def _migrate(data: dict) -> dict:
         if legacy in data:
             security[legacy] = data.pop(legacy)
 
+    # --- entry pool adoption migration (v0.6.37, runs exactly once) ---
+    # Every existing project gets an entry named after it, taking over the
+    # project's legacy gateway/remote ports AND its OAuth block: agents keep
+    # the same URLs, the same api_key, the same OAuth clients and (because
+    # the entry inherits the project api_key that seeds the JWT key) even
+    # their already-issued access tokens keep working. entry_pool marks the
+    # migration as done so a later intentional "no entries" state survives.
+    if not data.get("entry_pool"):
+        migrated: list[dict] = []
+        for i, p in enumerate(data.get("projects") or []):
+            if not isinstance(p, dict):
+                continue
+            legacy_ports = p.get("ports") or {}
+            migrated.append({
+                "name": derive_entry_name(p.get("name") or "",
+                                          migrated, i),
+                "enabled": True,
+                "api_key": p.get("api_key", ""),
+                "project": p.get("name") or "",
+                "ports": default_entry_ports(i, {
+                    "front_mcp": legacy_ports.get("gw_mcp"),
+                    "front_rest": legacy_ports.get("gw_rest"),
+                    "remote_mcp": legacy_ports.get("remote_mcp"),
+                    "remote_rest": legacy_ports.get("remote_rest"),
+                }, data["frp"]),
+                "oauth": copy.deepcopy(p.get("oauth")
+                                       or {"pairing_code": "", "clients": []}),
+            })
+        if migrated:
+            data["entries"] = migrated
+        data["entry_pool"] = True
+    for e in data.get("entries") or []:
+        e.setdefault("enabled", True)
+        e.setdefault("api_key", "")
+        e.setdefault("project", "")
+        e.setdefault("ports", default_entry_ports(0, frp=data["frp"]))
+        e.setdefault("oauth", {"pairing_code": "", "clients": []})
+
     for legacy in ("api_key", "ui_password", "blocked_ips", "active_project", "project_path"):
         data.pop(legacy, None)
     return data
@@ -318,6 +512,63 @@ class ConfigStore:
             oauth["pairing_code"] = code
         self._mutate_oauth(project, fn)
 
+    # --- entry pool mutations (same lock/write pattern as project oauth) ---
+
+    def _mutate_entry(self, entry: str, fn) -> dict:
+        """Read-modify-write one entry under the store lock; fn(entry, merged).
+        Raises KeyError when the entry does not exist."""
+        with self._lock:
+            data = (yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
+                    or {}) if CONFIG_FILE.exists() else {}
+            merged = _migrate(_merge(DEFAULTS, data))
+            target = next((e for e in merged.get("entries") or []
+                           if e.get("name") == entry), None)
+            if target is None:
+                raise KeyError(entry)
+            result = fn(target, merged)
+            CONFIG_FILE.write_text(
+                yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            return result
+
+    def _mutate_entry_oauth(self, entry: str, fn) -> dict:
+        def wrap(e: dict, merged: dict):
+            return fn(e.setdefault("oauth", {"pairing_code": "", "clients": []}),
+                      merged)
+        return self._mutate_entry(entry, wrap)
+
+    def upsert_entry_oauth_client(self, entry: str, client: dict) -> None:
+        def fn(oauth: dict, _merged: dict) -> None:
+            clients = oauth.setdefault("clients", [])
+            for i, c in enumerate(clients):
+                if c.get("client_id") == client.get("client_id"):
+                    clients[i] = dict(client)
+                    return
+            clients.append(dict(client))
+        self._mutate_entry_oauth(entry, fn)
+
+    def remove_entry_oauth_client(self, entry: str, client_id: str) -> bool:
+        removed = []
+
+        def fn(oauth: dict, _merged: dict) -> None:
+            clients = oauth.setdefault("clients", [])
+            keep = [c for c in clients if c.get("client_id") != client_id]
+            removed.append(len(keep) < len(clients))
+            oauth["clients"] = keep
+        self._mutate_entry_oauth(entry, fn)
+        return bool(removed and removed[0])
+
+    def set_entry_pairing_code(self, entry: str, code: str) -> None:
+        def fn(oauth: dict, _merged: dict) -> None:
+            oauth["pairing_code"] = code
+        self._mutate_entry_oauth(entry, fn)
+
+    def set_entry_pairing(self, entry: str, project: str) -> None:
+        def fn(e: dict, _merged: dict) -> None:
+            e["project"] = project
+        self._mutate_entry(entry, fn)
+
 
 OAUTH_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
@@ -346,6 +597,27 @@ def validate_oauth(cfg: dict) -> list[str]:
         pc = oauth.get("pairing_code")
         if pc not in ("", None) and not str(pc).strip():
             errors.append(f"工程 {name}: 配对码不能是纯空白")
+    for e in cfg.get("entries") or []:
+        name = e.get("name") or "?"
+        oauth = e.get("oauth")
+        if oauth is None:
+            continue
+        if not isinstance(oauth, dict):
+            errors.append(f"入口 {name}: oauth 必须是对象")
+            continue
+        seen: set[str] = set()
+        for c in oauth.get("clients") or []:
+            cid = str(c.get("client_id") or "")
+            if not OAUTH_CLIENT_ID_RE.match(cid):
+                errors.append(
+                    f"入口 {name}: OAuth client_id '{cid}' 不合法"
+                    "(4~64 位字母/数字/下划线/连字符)")
+            if cid in seen:
+                errors.append(f"入口 {name}: OAuth client_id 重复: {cid}")
+            seen.add(cid)
+        pc = oauth.get("pairing_code")
+        if pc not in ("", None) and not str(pc).strip():
+            errors.append(f"入口 {name}: 配对码不能是纯空白")
     return errors
 
 

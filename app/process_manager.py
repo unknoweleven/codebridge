@@ -220,15 +220,27 @@ class ProcessManager:
     def __init__(self, store=None) -> None:
         self.store = store  # ConfigStore, used to persist OAuth clients
         self._procs: dict[str, ManagedProcess] = {}
-        self._gateways: dict[str, Gateway] = {}
+        # entry-pool gateways, keyed "entry:<name>:<kind>" — the ONLY gateway
+        # registry since v0.6.37 (per-project gateways were retired by the
+        # adoption migration; entries took their ports and share names over)
+        self._entry_gateways: dict[str, Gateway] = {}
+        # per-entry pairing/backend snapshot rebuilt from config; the gateway
+        # resolver reads it per REQUEST, which is what makes pairing hot
+        self._entry_view: dict[str, dict] = {}
+        # entry config metadata for status(): name -> {enabled, project}
+        self._entry_meta: dict[str, dict] = {}
+        # entry gateway start failures (invisible otherwise — no serena log
+        # to write into anymore)
+        self._entry_errors: dict[str, str] = {}
         self.blocked_ips: set[str] = set()
         self._ready: dict[str, dict[str, bool]] = {}
         self._frpc_toml: str = ""
         self._hub_sig: dict[str, str] = {}  # project -> generated hub script
         self._zrok_keys: list[str] = []
         self._zrok_sig: str = ""
+        self._zrok_cmds: dict[str, str] = {}  # per-share command signature
         self._zrok_error: str = ""
-        self.zrok_urls: dict[str, str] = {}
+        self.zrok_urls: dict[str, str] = {}  # "<entry>:<kind>" -> public URL
         self._lock = threading.Lock()
 
     @staticmethod
@@ -352,9 +364,9 @@ class ProcessManager:
         self._ready[name] = {"serena": ready_serena, "mcpo": ready_mcpo, "hub": ready_hub}
         self._procs[f"{name}:serena"].log(f"[codebridge] serena ready: {ready_serena}")
         self._procs[f"{name}:mcpo"].log(f"[codebridge] mcpo ready: {ready_mcpo}")
-        self._start_project_gateways(
-            project, mcp_target=generators.hub_port(project) if hub_on else ports["serena"]
-        )
+        # entry gateways are decoupled from projects (v0.6.37): nothing to
+        # (re)start here — their per-request resolver picks the new/changed
+        # backend up on the next request through _entry_view + _procs
         return self._ready[name]
 
     def stop_project(self, name: str) -> None:
@@ -368,10 +380,10 @@ class ProcessManager:
             if proc:
                 proc.stop()
         self._hub_sig.pop(name, None)
-        for kind in ("mcp", "rest"):
-            gw = self._gateways.pop(f"{name}:{kind}", None)
-            if gw:
-                gw.stop()
+        # NOTE: entry gateways are NOT stopped here. They belong to entries,
+        # not projects — a stopped project shows as the entry's yellow
+        # "工程未启动" state and the door keeps self-reporting (503) instead
+        # of vanishing.
         # NOTE: zrok shares are NOT stopped here. Their lifecycle belongs to
         # _sync_tunnel (signature-diffed), not to per-project start/stop:
         # killing them here meant every click on 启动 murdered the shares the
@@ -379,97 +391,282 @@ class ProcessManager:
         # Project deletion/disabling still rebuilds the share set because the
         # zrok signature changes and _sync_tunnel recreates it.
 
-    def _start_project_gateways(self, project: dict, mcp_target: int | None = None) -> None:
-        name = project["name"]
-        ports = project["ports"]
-        # when an external-MCP hub is running, the MCP entry must point at the
-        # hub (aggregated tools), not straight at Serena -- a hardcoded Serena
-        # target made external tools invisible to MCP agents while REST agents
-        # (via mcpo -> hub) saw them fine
-        targets = (
-            ("mcp", ports["gw_mcp"], mcp_target or ports["serena"]),
-            ("rest", ports["gw_rest"], ports["mcpo_internal"]),
-        )
-        for kind, listen_port, target_port in targets:
-            key = f"{name}:{kind}"
-            old = self._gateways.get(key)
-            if old:
-                old.stop()
-            # built-in authorization server lives on the MCP entry only
-            state = (self._build_oauth_state(project)
-                     if kind == "mcp" else None)
-            gw = Gateway(
-                listen_port=listen_port,
-                target_port=target_port,
-                blocked_ips=self.blocked_ips,
-                project=name,
-                api_key=project.get("api_key", ""),
-                oauth_state=state,
-            )
-            gw.start()
-            self._gateways[key] = gw
-            if not gw.running:
-                proc = self._procs.get(f"{name}:serena")
-                if proc:
-                    proc.log(f"[codebridge] gateway {kind}: {gw.error or 'failed to start'}")
+    # ------------------------------------------------------------------
+    # Entry pool (v0.6.37): the public "doors". Independent lifecycle, hot
+    # pairing, per-request target resolution.
+    # ------------------------------------------------------------------
 
-    def _build_oauth_state(self, project: dict) -> oauth_mod.OAuthState:
-        """Fresh per-project OAuth state (called at gateway start and on
-        every settings change via sync_oauth)."""
-        name = project["name"]
-        state = oauth_mod.OAuthState(name, project.get("api_key", ""))
-        state.load_config(project.get("oauth") or {})
-        state.on_register = (lambda client, _n=name:
-                             self._persist_oauth_client(_n, client))
+    def _rebuild_entry_view(self, cfg: dict) -> None:
+        """Refresh the per-entry pairing/backend snapshot the gateway
+        resolver reads on EVERY request (cheap dict rebuild, no I/O)."""
+        views: dict[str, dict] = {}
+        for e in cfg.get("entries") or []:
+            pname = e.get("project") or ""
+            proj = next((p for p in cfg.get("projects") or []
+                         if p.get("name") == pname), None) if pname else None
+            views[e.get("name") or ""] = {
+                "project": pname,
+                "ports": (proj or {}).get("ports") or {},
+                "hub": bool(proj) and generators.hub_enabled(cfg, proj),
+                "api_key": (proj or {}).get("api_key", ""),
+            }
+        self._entry_view = views
+
+    def _backend_state(self, entry_name: str, kind: str) -> dict:
+        """Resolve ONE entry's backend for one request. Returns
+        {state, error, http_status, port, label, upstream_key} where state is
+        one of ok/unpaired/stopped/starting/backend_down/missing/disabled.
+        The 503 messages here are the SINGLE SOURCE shared with the UI lamp —
+        an agent-side error and the UI state can never drift apart."""
+        view = self._entry_view.get(entry_name)
+        if view is None:
+            return {"state": "missing", "error": f"入口 {entry_name} 已被删除",
+                    "http_status": 503, "port": 0, "label": entry_name,
+                    "upstream_key": ""}
+        pname = view["project"]
+        if not pname:
+            return {"state": "unpaired",
+                    "error": (f"入口 {entry_name} 尚未配对工程 —— "
+                              "请在 CodeBridge 界面「入口」面板为它选择后端工程"
+                              "(地址与密钥不受影响)"),
+                    "http_status": 503, "port": 0, "label": entry_name,
+                    "upstream_key": ""}
+        ports = view["ports"]
+        if not ports:
+            return {"state": "missing",
+                    "error": (f"入口 {entry_name} 配对的工程 {pname} 已不存在"
+                              " —— 请在 CodeBridge 重新配对"),
+                    "http_status": 503, "port": 0, "label": pname,
+                    "upstream_key": ""}
+        ready = self._ready.get(pname, {})
+        stopped_msg = (f"入口 {entry_name} 配对的工程 {pname} 未启动 —— "
+                       "在 CodeBridge 启动它后此入口自动接通(地址与密钥不变)")
+        down_msg = (f"入口 {entry_name} 配对的工程 {pname} 的后端已退出"
+                    "(重启失败)—— 请在 CodeBridge 查看工程日志")
+        starting_msg = (f"入口 {entry_name} 配对的工程 {pname} 正在启动 —— "
+                        "就绪后自动接通")
+
+        def _proc_up(key: str) -> bool:
+            proc = self._procs.get(key)
+            return bool(proc and proc.is_running())
+
+        if kind == "rest":
+            port = ports.get("mcpo_internal", 0)
+            if not _proc_up(f"{pname}:mcpo"):
+                if pname not in self._ready and not _proc_up(f"{pname}:serena"):
+                    return {"state": "stopped", "error": stopped_msg,
+                            "http_status": 503, "port": 0, "label": pname,
+                            "upstream_key": view["api_key"]}
+                return {"state": "backend_down", "error": down_msg,
+                        "http_status": 503, "port": 0, "label": pname,
+                        "upstream_key": view["api_key"]}
+            if not ready.get("mcpo"):
+                return {"state": "starting", "error": starting_msg,
+                        "http_status": 503, "port": 0, "label": pname,
+                        "upstream_key": view["api_key"]}
+            return {"state": "ok", "error": "", "http_status": 0, "port": port,
+                    "label": pname, "upstream_key": view["api_key"]}
+
+        # MCP kind: serena directly, or the aggregation hub when enabled
+        port = ports.get("serena", 0)
+        if view["hub"]:
+            port = ports.get("mcpo_internal", 0) + 200
+        if not _proc_up(f"{pname}:serena"):
+            if pname not in self._ready:
+                return {"state": "stopped", "error": stopped_msg,
+                        "http_status": 503, "port": 0, "label": pname,
+                        "upstream_key": view["api_key"]}
+            return {"state": "backend_down", "error": down_msg,
+                    "http_status": 503, "port": 0, "label": pname,
+                    "upstream_key": view["api_key"]}
+        if not ready.get("serena"):
+            return {"state": "starting", "error": starting_msg,
+                    "http_status": 503, "port": 0, "label": pname,
+                    "upstream_key": view["api_key"]}
+        if view["hub"]:
+            if not _proc_up(f"{pname}:hub"):
+                return {"state": "backend_down",
+                        "error": (f"入口 {entry_name} 配对的工程 {pname} 的"
+                                  "聚合后端(hub)未运行 —— 请查看工程日志;"
+                                  "MCP 入口恢复后自动接通"),
+                        "http_status": 503, "port": 0, "label": pname,
+                        "upstream_key": view["api_key"]}
+            if not ready.get("hub"):
+                return {"state": "starting",
+                        "error": (f"入口 {entry_name} 配对的工程 {pname} "
+                                  "正在启动(hub 未就绪)—— 就绪后自动接通"),
+                        "http_status": 503, "port": 0, "label": pname,
+                        "upstream_key": view["api_key"]}
+        return {"state": "ok", "error": "", "http_status": 0, "port": port,
+                "label": pname, "upstream_key": view["api_key"]}
+
+    def _resolve_entry(self, entry_name: str, kind: str):
+        """Gateway resolver: (port, label, upstream_api_key, error, status).
+        upstream_api_key is always a str here so the gateway replaces the
+        client's Authorization header with the PAIRED PROJECT's key — the
+        entry key only gates the front door; mcpo validates its own
+        --api-key (= project key) on the internal hop."""
+        st = self._backend_state(entry_name, kind)
+        return (st["port"], st["label"], st["upstream_key"],
+                st["error"], st["http_status"])
+
+    def _entry_state(self, entry_name: str) -> dict:
+        """UI lamp state for one entry: worst of the two kinds, plus whether
+        the front gateways are actually listening."""
+        meta = self._entry_meta.get(entry_name, {})
+        gm = self._entry_gateways.get(f"entry:{entry_name}:mcp")
+        gr = self._entry_gateways.get(f"entry:{entry_name}:rest")
+        gateway_up = bool(gm and gm.running and gr and gr.running)
+        if not meta.get("enabled", True):
+            state, error = "disabled", "入口已停用"
+        elif not gateway_up:
+            state = "error"
+            error = self._entry_errors.get(entry_name) or (
+                (gm.error if gm and gm.error else "")
+                or (gr.error if gr and gr.error else "")
+                or "入口网关未运行")
+        else:
+            mcp = self._backend_state(entry_name, "mcp")
+            rest = self._backend_state(entry_name, "rest")
+            order = ["missing", "unpaired", "backend_down", "stopped",
+                     "starting", "ok"]
+            worst = max((mcp["state"], rest["state"]),
+                        key=lambda s: order.index(s))
+            state, error = worst, (mcp["error"] or rest["error"])
+        return {"state": state, "error": error,
+                "project": meta.get("project", ""),
+                "enabled": meta.get("enabled", True),
+                "gateway": gateway_up}
+
+    def _build_entry_oauth_state(self, cfg: dict, entry: dict):
+        """Entry-scoped OAuth state. JWT key derives from the ENTRY api_key
+        and the token audience is the ENTRY name — a hot pairing switch
+        touches neither, so issued tokens survive every switch."""
+        state = oauth_mod.OAuthState(entry["name"], entry.get("api_key", ""))
+        state.load_config(entry.get("oauth") or {})
+        state.label = entry.get("project") or entry["name"]
+        state.on_register = (lambda client, _n=entry["name"]:
+                             self._persist_entry_oauth_client(_n, client))
         state.on_persist_refresh = (
-            lambda cid, hashes, _n=name:
-            self._persist_refresh_hashes(_n, cid, hashes))
+            lambda cid, hashes, _n=entry["name"]:
+            self._persist_entry_refresh_hashes(_n, cid, hashes))
         return state
 
-    def _persist_oauth_client(self, project: str, client: dict) -> None:
+    def _persist_entry_oauth_client(self, entry: str, client: dict) -> None:
         if self.store is not None:
             try:
-                self.store.upsert_oauth_client(project, client)
+                self.store.upsert_entry_oauth_client(entry, client)
             except Exception:
                 pass
 
-    def _persist_refresh_hashes(self, project: str, client_id: str,
-                                hashes: list) -> None:
+    def _persist_entry_refresh_hashes(self, entry: str, client_id: str,
+                                      hashes: list) -> None:
         if self.store is None:
             return
         try:
             cfg = self.store.load()
-            proj = next((p for p in cfg["projects"]
-                         if p.get("name") == project), None)
-            client = next((c for c in (proj.get("oauth", {})
+            e = next((e for e in cfg.get("entries") or []
+                      if e.get("name") == entry), None)
+            client = next((c for c in (e.get("oauth", {})
                                        .get("clients") or [])
                            if c.get("client_id") == client_id), None)
-            if client is not None:
+            if e is not None and client is not None:
                 client["refresh_hashes"] = hashes
-                self.store.upsert_oauth_client(project, client)
+                self.store.upsert_entry_oauth_client(entry, client)
         except Exception:
             pass
 
-    def sync_oauth(self, project_name: str) -> None:
-        """Rebuild the OAuth state of a RUNNING mcp gateway after the
-        settings changed (client added/removed, pairing code rotated,
-        api_key changed)."""
-        key = f"{project_name}:mcp"
-        gw = self._gateways.get(key)
+    def sync_entry_oauth(self, entry_name: str) -> None:
+        """Rebuild the OAuth state of a RUNNING entry gateway after its
+        clients/pairing code/api_key changed."""
+        gw = self._entry_gateways.get(f"entry:{entry_name}:mcp")
         if gw is None:
             return
         cfg = self.store.load() if self.store else {}
-        proj = next((p for p in cfg.get("projects", [])
-                     if p.get("name") == project_name), None)
-        if proj is not None:
-            gw.oauth_state = self._build_oauth_state(proj)
+        e = next((e for e in cfg.get("entries") or []
+                  if e.get("name") == entry_name), None)
+        if e is not None:
+            gw.oauth_state = self._build_entry_oauth_state(cfg, e)
+
+    def sync_entries(self, cfg: dict) -> None:
+        """Reconcile entry gateways with the config. Hot by design: an
+        unchanged entry keeps its listening socket (pairing/api_key/label are
+        applied in place); only new/removed/disabled/ported entries
+        start/stop gateways."""
+        with self._lock:
+            entries = cfg.get("entries") or []
+            self._entry_meta = {
+                e.get("name") or "": {"enabled": e.get("enabled", True),
+                                      "project": e.get("project") or ""}
+                for e in entries
+            }
+            for name in list(self._entry_errors):
+                if name not in self._entry_meta:
+                    self._entry_errors.pop(name, None)
+            self._rebuild_entry_view(cfg)
+            valid: set[str] = set()
+            for e in entries:
+                if not e.get("enabled", True):
+                    continue
+                for kind, port_key in (("mcp", "front_mcp"),
+                                       ("rest", "front_rest")):
+                    key = f"entry:{e['name']}:{kind}"
+                    valid.add(key)
+                    gw = self._entry_gateways.get(key)
+                    want_port = (e.get("ports") or {}).get(port_key, 0)
+                    if gw is not None and gw.running:
+                        # hot-update in place: pairing + api_key + label
+                        gw.project = e.get("project") or ""
+                        if gw.api_key != e.get("api_key", ""):
+                            gw.api_key = e.get("api_key", "")
+                            if kind == "mcp" and gw.oauth_state is not None:
+                                gw.oauth_state = self._build_entry_oauth_state(cfg, e)
+                        if gw.oauth_state is not None:
+                            gw.oauth_state.label = e.get("project") or e["name"]
+                        if gw.listen_port == want_port:
+                            self._entry_errors.pop(e["name"], None)
+                            continue
+                    if gw is not None:
+                        gw.stop()
+                    ngw = Gateway(
+                        listen_port=want_port,
+                        blocked_ips=self.blocked_ips,
+                        project=e.get("project") or "",
+                        entry=e["name"],
+                        api_key=e.get("api_key", ""),
+                        oauth_state=(self._build_entry_oauth_state(cfg, e)
+                                     if kind == "mcp" else None),
+                        resolver=(lambda n=e["name"], k=kind:
+                                  self._resolve_entry(n, k)),
+                    )
+                    ngw.start()
+                    self._entry_gateways[key] = ngw
+                    if not ngw.running:
+                        self._entry_errors[e["name"]] = (
+                            f"网关启动失败(端口 {want_port}): "
+                            f"{ngw.error or '未知错误'}")
+                    else:
+                        self._entry_errors.pop(e["name"], None)
+            for key, gw in list(self._entry_gateways.items()):
+                if key not in valid:
+                    gw.stop()
+                    self._entry_gateways.pop(key, None)
+
+    def apply_entry_pairing(self, cfg: dict, entry_name: str) -> None:
+        """Hot pairing switch: refresh the view + the OAuth consent label.
+        No gateway restart, no token invalidation — the next request already
+        resolves to the new backend."""
+        self.sync_entries(cfg)
+
+    def entry_names(self) -> list[str]:
+        return list(self._entry_meta.keys())
 
     def _sync_frpc(self, cfg: dict) -> None:
         with self._lock:
             enabled = (
                 cfg["frp"].get("enabled")
                 and cfg["frp"].get("server_addr")
-                and any(p.get("enabled", True) for p in cfg["projects"])
+                and any(e.get("enabled", True) for e in cfg.get("entries") or [])
             )
             if not enabled:
                 self._stop_frpc_locked()
@@ -501,6 +698,7 @@ class ProcessManager:
             if proc:
                 proc.stop()
         self._zrok_keys = []
+        self._zrok_cmds = {}
         self._zrok_sig = ""
         self._zrok_error = ""
         self.zrok_urls = {}
@@ -553,24 +751,31 @@ class ProcessManager:
         with self._lock:
             active = (
                 cfg["zrok"].get("enabled")
-                and any(p.get("enabled", True) for p in cfg["projects"])
+                and any(e.get("enabled", True) for e in cfg.get("entries") or [])
             )
             if not active:
                 self._stop_zrok_locked()
                 return
-            sig = generators.zrok_signature(cfg)
-            desired = [
-                f"{p['name']}:zrok_{kind}"
-                for p in cfg["projects"] if p.get("enabled", True)
-                for kind in ("mcp", "rest")
-            ]
-            running = all(
-                self._procs.get(k) and self._procs[k].is_running()
-                for k in desired
-            )
-            if self._zrok_sig == sig and running and len(self._zrok_keys) == len(desired):
+        sig = generators.zrok_signature(cfg)
+        # per-share desired plan (entry-level): adding/removing/re-pointing
+        # ONE entry must never bounce the other entries' shares — the old
+        # stop-everything/rebuild-all path murdered every public URL on any
+        # entry change
+        desired: dict[str, tuple[list[str], dict, str]] = {}
+        for e in generators.enabled_entries(cfg):
+            for kind in ("mcp", "rest"):
+                key = f"entry:{e['name']}:zrok_{kind}"
+                desired[key] = (generators.zrok_share_command(cfg, e, kind), e, kind)
+        with self._lock:
+            def _running(k: str) -> bool:
+                proc = self._procs.get(k)
+                return bool(proc and proc.is_running())
+
+            unchanged = self._zrok_sig == sig and len(self._zrok_keys) == len(desired) \
+                and all(_running(k) and self._zrok_cmds.get(k) == " ".join(desired[k][0])
+                        for k in desired)
+            if unchanged:
                 return
-            self._stop_zrok_locked()
             binary = generators.zrok_binary()
             if not (Path(binary).exists() or shutil.which(binary)):
                 self._zrok_error = f"zrok binary not found: {binary} (download zrok >= v2 and put it in bundled/)"
@@ -580,32 +785,51 @@ class ProcessManager:
             use_names = bool(cfg["zrok"].get("unique_names"))
             auto = bool(cfg.get("auto_restart", True))
             log_dir = paths.log_dir()
-            for proj in cfg["projects"]:
-                if not proj.get("enabled", True):
+            # stop shares that vanished or whose command changed
+            for key in list(self._zrok_keys):
+                if key not in desired or \
+                        self._zrok_cmds.get(key) != " ".join(desired[key][0]):
+                    proc = self._procs.pop(key, None)
+                    if proc:
+                        proc.stop()
+                    self._zrok_keys.remove(key)
+                    self._zrok_cmds.pop(key, None)
+                    if key in self._procs:
+                        self._procs.pop(key, None)
+            # (re)start the rest, one process per share
+            for key, (cmd, e, kind) in desired.items():
+                cmd_sig = " ".join(cmd)
+                if _running(key) and self._zrok_cmds.get(key) == cmd_sig:
                     continue
-                slug = self._slug(proj["name"])
-                for kind in ("mcp", "rest"):
-                    if use_names:
-                        self._create_zrok_name(cfg, proj, kind)
-                    key = f"{proj['name']}:zrok_{kind}"
-                    proc = ManagedProcess(
-                        key,
-                        generators.zrok_share_command(cfg, proj, kind),
-                        auto_restart=auto,
-                        log_file=log_dir / f"{slug}--zrok_{kind}.log",
-                        file_logs=True,
-                    )
-                    proc.start()
-                    self._procs[key] = proc
+                old = self._procs.get(key)
+                if old:
+                    old.stop()
+                    self._procs.pop(key, None)
+                if use_names:
+                    self._create_zrok_name(cfg, e, kind)
+                url_key = f"{e['name']}:{kind}"
+                # a stale URL (old share's domain) must never linger and be
+                # mistaken for the new share's address
+                self.zrok_urls.pop(url_key, None)
+                proc = ManagedProcess(
+                    key,
+                    cmd,
+                    auto_restart=auto,
+                    log_file=log_dir / f"{self._slug(e['name'])}--zrok_{kind}.log",
+                    file_logs=True,
+                )
+                proc.start()
+                self._procs[key] = proc
+                if key not in self._zrok_keys:
                     self._zrok_keys.append(key)
-                    url_key = f"{proj['name']}:{kind}"
-                    threading.Thread(
-                        target=self._watch_share_url, args=(url_key, proc), daemon=True,
-                    ).start()
+                self._zrok_cmds[key] = cmd_sig
+                threading.Thread(
+                    target=self._watch_share_url, args=(url_key, proc), daemon=True,
+                ).start()
             self._zrok_sig = sig
 
-    def _create_zrok_name(self, cfg: dict, project: dict, kind: str) -> None:
-        name = generators.zrok_share_name(cfg, project, kind)
+    def _create_zrok_name(self, cfg: dict, entry: dict, kind: str) -> None:
+        name = generators.zrok_share_name(cfg, entry, kind)
         cmd = [str(generators.zrok_binary()), "create", "name", name]
         try:
             result = subprocess.run(
@@ -653,6 +877,9 @@ class ProcessManager:
             if ":" in key:
                 self.stop_project(key.split(":", 1)[0])
         self._sync_tunnel(cfg)
+        # entry doors first: they answer 503 with a self-explanation while
+        # their projects are still booting, instead of connection-refused
+        self.sync_entries(cfg)
         for project in cfg["projects"]:
             if project.get("enabled", True):
                 self.start_project(cfg, project)
@@ -666,10 +893,13 @@ class ProcessManager:
                 else:
                     proc = self._procs.pop(key)
                     proc.stop()
-            for gw in self._gateways.values():
+            for gw in self._entry_gateways.values():
                 gw.stop()
-            self._gateways.clear()
+            self._entry_gateways.clear()
             self._frpc_toml = ""
+        self._entry_view = {}
+        self._entry_meta = {}
+        self._entry_errors = {}
         self._ready.clear()
 
     def reconcile(self, old_cfg: dict, new_cfg: dict) -> None:
@@ -700,6 +930,11 @@ class ProcessManager:
                 if was_running and proj.get("enabled", True):
                     self.start_project_async(new_cfg, proj)
 
+        # entry pool: gateway set + pairing + api_key + ports. sync_entries
+        # no-ops for unchanged entries (hot path), so calling it on every
+        # reconcile is safe and covers entry edits made through put_config
+        self.sync_entries(new_cfg)
+
         tunnel_changed = (
             generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg)
             or generators.zrok_signature(old_cfg) != generators.zrok_signature(new_cfg)
@@ -722,10 +957,6 @@ class ProcessManager:
             name, comp = key.rsplit(":", 1)
             entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
             entry[comp] = proc.is_running()
-        for key, gw in self._gateways.items():
-            name = key.rsplit(":", 1)[0]
-            entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
-            entry["gateway"] = entry.get("gateway", False) or gw.running
         for name, entry in projects.items():
             ready = self._ready.get(name, {})
             entry["ready"] = ready
@@ -743,12 +974,15 @@ class ProcessManager:
                                   "gateway": False, "ready": ready,
                                   "serena_ok": bool(ready.get("serena")),
                                   "mcpo_ok": bool(ready.get("mcpo"))}
+        entries = {name: self._entry_state(name)
+                   for name in self._entry_meta}
         zrok_running = [
             k for k in self._zrok_keys
             if self._procs.get(k) and self._procs[k].is_running()
         ]
         return {
             "projects": projects,
+            "entries": entries,
             "frpc": self._procs["frpc"].is_running() if self._procs.get("frpc") else False,
             "zrok": {
                 "running": bool(zrok_running),

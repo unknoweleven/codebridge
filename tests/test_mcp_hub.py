@@ -161,39 +161,63 @@ class TestMcpoUpstream:
 
 
 class TestGatewayTarget:
-    def _capture_targets(self, monkeypatch, project, mcp_target="__auto__"):
+    """Gateway targets are resolved per REQUEST by _backend_state now (the
+    hot-pairing resolver), not frozen at gateway start."""
+
+    def _mgr_with_view(self, project, hub):
         from app import process_manager as pm
 
-        targets = {}
-
-        class FakeGw:
-            running = True
-
-            def __init__(self, listen_port, target_port, **kw):
-                targets[listen_port] = target_port
-
-            def start(self): pass
-
-        monkeypatch.setattr(pm, "Gateway", FakeGw)
         mgr = pm.ProcessManager.__new__(pm.ProcessManager)
-        mgr._gateways = {}
-        mgr.blocked_ips = set()
-        if mcp_target == "__auto__":
-            mgr._start_project_gateways(project, mcp_target=generators.hub_port(project))
-        else:
-            mgr._start_project_gateways(project, mcp_target=mcp_target)
-        return targets
+        mgr._entry_view = {"e1": {
+            "project": project["name"], "ports": project["ports"],
+            "hub": hub, "api_key": project.get("api_key", "")}}
+        mgr._procs = {}
+        mgr._ready = {}
+        return mgr
 
-    def test_mcp_gateway_targets_hub_when_enabled(self, monkeypatch):
+    def test_mcp_resolves_to_hub_when_enabled(self):
         project = make_cfg(ext_http(), project_mcp=["fetch"])["projects"][0]
-        targets = self._capture_targets(monkeypatch, project)
-        assert targets[project["ports"]["gw_mcp"]] == generators.hub_port(project)
-        assert targets[project["ports"]["gw_rest"]] == project["ports"]["mcpo_internal"]
+        mgr = self._mgr_with_view(project, hub=True)
+        st = mgr._backend_state("e1", "mcp")
+        assert st["state"] == "stopped"  # nothing running yet, but the port is decided
+        assert st["port"] == 0 or st["port"] == generators.hub_port(project)
+        # bring the hub up virtually and the resolved port is the hub
+        class P:
+            def is_running(self): return True
+        mgr._procs = {f"{project['name']}:serena": P(),
+                      f"{project['name']}:mcpo": P(),
+                      f"{project['name']}:hub": P()}
+        mgr._ready = {project["name"]: {"serena": True, "mcpo": True, "hub": True}}
+        st = mgr._backend_state("e1", "mcp")
+        assert st["state"] == "ok"
+        assert st["port"] == generators.hub_port(project)
+        # REST always resolves to mcpo
+        st = mgr._backend_state("e1", "rest")
+        assert st["state"] == "ok"
+        assert st["port"] == project["ports"]["mcpo_internal"]
 
-    def test_mcp_gateway_targets_serena_without_hub(self, monkeypatch):
+    def test_mcp_resolves_to_serena_without_hub(self):
         project = make_cfg()["projects"][0]
-        targets = self._capture_targets(monkeypatch, project, mcp_target=None)
-        assert targets[project["ports"]["gw_mcp"]] == project["ports"]["serena"]
+        mgr = self._mgr_with_view(project, hub=False)
+
+        class P:
+            def is_running(self): return True
+        mgr._procs = {f"{project['name']}:serena": P()}
+        mgr._ready = {project["name"]: {"serena": True}}
+        st = mgr._backend_state("e1", "mcp")
+        assert st["state"] == "ok"
+        assert st["port"] == project["ports"]["serena"]
+
+    def test_unpaired_and_missing_states(self):
+        from app import process_manager as pm
+        mgr = pm.ProcessManager.__new__(pm.ProcessManager)
+        mgr._entry_view = {"e1": {"project": "", "ports": {}, "hub": False,
+                                  "api_key": ""}}
+        st = mgr._backend_state("e1", "mcp")
+        assert st["state"] == "unpaired" and st["http_status"] == 503
+        mgr._entry_view = {}
+        st = mgr._backend_state("e1", "rest")
+        assert st["state"] == "missing" and st["http_status"] == 503
 
 
 class TestHubLifecycle:

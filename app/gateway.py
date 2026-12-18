@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import os
 import socket
 import sqlite3
@@ -34,7 +35,8 @@ def _swagger_dir() -> Path:
 
 
 def _record(project: str, ip: str, request_line: str, status_line: str, bytes_in: int,
-            bytes_out: int, duration_ms: int, blocked: bool) -> None:
+            bytes_out: int, duration_ms: int, blocked: bool,
+            entry: str = "") -> None:
     with _db_lock:
         conn = sqlite3.connect(DB_PATH)
         try:
@@ -49,18 +51,23 @@ def _record(project: str, ip: str, request_line: str, status_line: str, bytes_in
                 conn.execute("ALTER TABLE accesses ADD COLUMN project TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
+            try:
+                conn.execute("ALTER TABLE accesses ADD COLUMN entry TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
             conn.execute(
                 "INSERT INTO accesses (ts, ip, request_line, status_line, bytes_in,"
-                "bytes_out, duration_ms, blocked, project) VALUES (?,?,?,?,?,?,?,?,?)",
+                "bytes_out, duration_ms, blocked, project, entry) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (time.time(), ip, request_line, status_line, bytes_in,
-                 bytes_out, duration_ms, int(blocked), project),
+                 bytes_out, duration_ms, int(blocked), project, entry),
             )
             conn.commit()
         finally:
             conn.close()
 
 
-def query_access(limit: int = 100, project: str | None = None) -> dict:
+def query_access(limit: int = 100, project: str | None = None,
+                 entry: str | None = None) -> dict:
     if not DB_PATH.exists():
         return {"rows": [], "total": 0, "today": 0, "top_ips": []}
     with _db_lock:
@@ -70,13 +77,17 @@ def query_access(limit: int = 100, project: str | None = None) -> dict:
                 conn.execute("ALTER TABLE accesses ADD COLUMN project TEXT DEFAULT ''")
             except sqlite3.OperationalError:
                 pass
-            where, params = "", []
+            conds, params = [], []
             if project:
-                where = "WHERE project = ?"
-                params = [project]
+                conds.append("project = ?")
+                params.append(project)
+            if entry:
+                conds.append("entry = ?")
+                params.append(entry)
+            where = ("WHERE " + " AND ".join(conds)) if conds else ""
             rows = conn.execute(
                 f"SELECT ts, ip, project, request_line, status_line, bytes_in, bytes_out,"
-                f"duration_ms, blocked FROM accesses {where} ORDER BY id DESC LIMIT ?",
+                f"duration_ms, blocked, entry FROM accesses {where} ORDER BY id DESC LIMIT ?",
                 (*params, limit),
             ).fetchall()
             total = conn.execute(
@@ -96,7 +107,8 @@ def query_access(limit: int = 100, project: str | None = None) -> dict:
         "rows": [
             {"ts": r[0], "ip": r[1], "project": r[2], "request_line": r[3],
              "status_line": r[4], "bytes_in": r[5], "bytes_out": r[6],
-             "duration_ms": r[7], "blocked": bool(r[8])}
+             "duration_ms": r[7], "blocked": bool(r[8]),
+             "entry": r[9] if len(r) > 9 else ""}
             for r in rows
         ],
         "total": total,
@@ -111,15 +123,30 @@ def clear_access_log() -> None:
             DB_PATH.unlink()
 
 
+# A resolver returns (target_port, project_label, upstream_api_key, error,
+# http_status) for ONE request. Entry-pool gateways get one from the process
+# manager so the paired backend is resolved FRESH on every request — that is
+# what makes pairing hot. error != "" means the request must be answered with
+# a self-explanatory failure instead of being proxied; the UI status strip
+# reuses the exact same Chinese messages (single source in process_manager).
+TargetResolver = ""
+
+
 class Gateway:
-    def __init__(self, listen_port: int, target_port: int, blocked_ips: Optional[set] = None,
+    def __init__(self, listen_port: int, target_port: int = 0,
+                 blocked_ips: Optional[set] = None,
                  project: str = "", api_key: str = "",
-                 oauth_state: Optional[oauth_mod.OAuthState] = None) -> None:
+                 oauth_state: Optional[oauth_mod.OAuthState] = None,
+                 resolver=None, entry: str = "") -> None:
         self.listen_port = listen_port
+        # static target (legacy per-project gateways / tests); entry-pool
+        # gateways pass resolver instead and ignore target_port
         self.target_port = target_port
         self.project = project
         self.api_key = api_key
         self.oauth_state = oauth_state
+        self.resolver = resolver
+        self.entry = entry
         self.blocked: set[str] = blocked_ips if blocked_ips is not None else set()
         self.running = False
         self.error: str = ""
@@ -127,6 +154,17 @@ class Gateway:
         self._server = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
+
+    def _resolve(self):
+        """Snapshot the target for ONE request. Everything downstream (docs,
+        connect, Host rewrite) must use the returned tuple — mixing a fresh
+        attribute read with the snapshot is what used to make a concurrent
+        pairing switch route the body to one backend and the Host header to
+        another (the "double-read tear"). Returns
+        (port, project_label, upstream_api_key, error, http_status)."""
+        if self.resolver is None:
+            return self.target_port, self.project, None, "", 0
+        return self.resolver()
 
     def start(self) -> bool:
         if self.running or self._thread:
@@ -234,7 +272,14 @@ class Gateway:
         return request_line, headers
 
     @staticmethod
-    def _rewrite_head(head: bytes, target_port: int) -> bytes:
+    def _rewrite_head(head: bytes, target_port: int,
+                      upstream_api_key: Optional[str] = None) -> bytes:
+        """Rebuild the request head for the upstream. upstream_api_key is
+        None for legacy static gateways (headers forwarded untouched); for
+        entry gateways it is always a str (possibly empty) and the client's
+        Authorization/X-API-Key are REPLACED with the paired project's key —
+        the entry key only gates the front door, the internal hop (mcpo
+        validates --api-key) must see the project key."""
         lines = head.split(b"\r\n")
         out = [lines[0]]
         for line in lines[1:]:
@@ -243,10 +288,22 @@ class Gateway:
             low = line.lower()
             if low.startswith(b"host:") or low.startswith(b"connection:"):
                 continue
+            if upstream_api_key is not None and (
+                    low.startswith(b"authorization:")
+                    or low.startswith(b"x-api-key:")):
+                continue
             out.append(line)
         out.append(f"Host: 127.0.0.1:{target_port}".encode())
+        if upstream_api_key:
+            out.append(f"Authorization: Bearer {upstream_api_key}".encode())
         out.append(b"Connection: close")
         return b"\r\n".join(out) + b"\r\n\r\n"
+
+    @staticmethod
+    def _json_response(status_line: str, message: str) -> bytes:
+        body = json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
+        return (f"{status_line}\r\nContent-Type: application/json; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
 
     def _authorized(self, headers: dict) -> bool:
         if not self.api_key:
@@ -267,12 +324,14 @@ class Gateway:
     def _plain_response(status_line: str, extra: str = "") -> bytes:
         return (f"{status_line}\r\nContent-Length: 0\r\nConnection: close\r\n{extra}\r\n").encode()
 
-    async def _fetch_upstream_all(self, path: str) -> tuple[Optional[str], bytes]:
+    async def _fetch_upstream_all(self, path: str,
+                                  target_port: int | None = None) -> tuple[Optional[str], bytes]:
         """GET a path from the upstream and buffer the whole response."""
+        port = self.target_port if target_port is None else target_port
         reader = writer = None
         for attempt in range(3):
             try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", self.target_port)
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
                 break
             except OSError:
                 if attempt < 2:
@@ -280,7 +339,7 @@ class Gateway:
         if writer is None:
             return None, b""
         try:
-            req = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.target_port}\r\n"
+            req = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                    "Accept: */*\r\nConnection: close\r\n\r\n")
             writer.write(req.encode())
             await writer.drain()
@@ -301,8 +360,9 @@ class Gateway:
             except Exception:
                 pass
 
-    async def _serve_docs(self, client_writer, ip, request_line, bytes_in, started) -> None:
-        first, raw = await self._fetch_upstream_all("/docs")
+    async def _serve_docs(self, client_writer, ip, request_line, bytes_in, started,
+                          target_port: int, label: str, entry: str = "") -> None:
+        first, raw = await self._fetch_upstream_all("/docs", target_port)
         if not first or " 200" not in first:
             try:
                 client_writer.write(self._plain_response("HTTP/1.1 502 Bad Gateway"))
@@ -310,8 +370,8 @@ class Gateway:
             except (ConnectionError, OSError):
                 pass
             client_writer.close()
-            _record(self.project, ip, request_line, "502", bytes_in, 0,
-                    int((time.time() - started) * 1000), False)
+            _record(label, ip, request_line, "502", bytes_in, 0,
+                    int((time.time() - started) * 1000), False, entry)
             return
         _, _, body = raw.partition(b"\r\n\r\n")
         html = body.decode("utf-8", errors="replace")
@@ -327,11 +387,11 @@ class Gateway:
         except (ConnectionError, OSError):
             pass
         client_writer.close()
-        _record(self.project, ip, request_line, "200", bytes_in, len(payload),
-                int((time.time() - started) * 1000), False)
+        _record(label, ip, request_line, "200", bytes_in, len(payload),
+                int((time.time() - started) * 1000), False, entry)
 
     async def _serve_swagger_asset(self, client_writer, name, ip, request_line,
-                                   bytes_in, started) -> None:
+                                   bytes_in, started, label: str, entry: str = "") -> None:
         ctype = SWAGGER_ASSETS.get(name)
         fpath = _swagger_dir() / name if ctype else None
         if not ctype or not fpath or not fpath.exists():
@@ -341,8 +401,8 @@ class Gateway:
             except (ConnectionError, OSError):
                 pass
             client_writer.close()
-            _record(self.project, ip, request_line, "404", bytes_in, 0,
-                    int((time.time() - started) * 1000), False)
+            _record(label, ip, request_line, "404", bytes_in, 0,
+                    int((time.time() - started) * 1000), False, entry)
             return
         payload = fpath.read_bytes()
         try:
@@ -354,8 +414,8 @@ class Gateway:
         except (ConnectionError, OSError):
             pass
         client_writer.close()
-        _record(self.project, ip, request_line, "200", bytes_in, len(payload),
-                int((time.time() - started) * 1000), False)
+        _record(label, ip, request_line, "200", bytes_in, len(payload),
+                int((time.time() - started) * 1000), False, entry)
 
     async def _handle(self, client_reader, client_writer) -> None:
         started = time.time()
@@ -372,8 +432,11 @@ class Gateway:
             client_writer.close()
             return
         ip = real_ip or fallback_ip
+        # pre-head blocked connections have no label yet; fall back to the
+        # static attributes (entry gateways: entry name / unpaired)
+        _label0 = self.project or self.entry
         if ip in self.blocked:
-            _record(self.project, ip, "", "", 0, 0, 0, True)
+            _record(_label0, ip, "", "", 0, 0, 0, True, self.entry)
             client_writer.close()
             return
 
@@ -386,14 +449,20 @@ class Gateway:
         method = request_line.split(" ", 1)[0] if request_line else ""
         bytes_in = len(head_full)
 
+        # ONE target snapshot per request (hot-pairing contract): docs,
+        # connect and the Host rewrite below all use this tuple, never a
+        # fresh self.target_port read, so a concurrent pairing switch cannot
+        # tear a request across two backends
+        target_port, label, upstream_key, resolve_err, resolve_status = self._resolve()
+
         if real_ip is None and peer and peer[0] in ("127.0.0.1", "::1"):
             xff = headers.get("x-forwarded-for", "")
             candidate = xff.split(",")[0].strip() if xff else ""
             if candidate:
                 ip = candidate
             if ip in self.blocked:
-                _record(self.project, ip, request_line, "", bytes_in, 0,
-                        int((time.time() - started) * 1000), True)
+                _record(label, ip, request_line, "", bytes_in, 0,
+                        int((time.time() - started) * 1000), True, self.entry)
                 client_writer.close()
                 return
 
@@ -404,8 +473,8 @@ class Gateway:
             except (ConnectionError, OSError):
                 pass
             client_writer.close()
-            _record(self.project, ip, request_line, "400", bytes_in, 0,
-                    int((time.time() - started) * 1000), False)
+            _record(label, ip, request_line, "400", bytes_in, 0,
+                    int((time.time() - started) * 1000), False, self.entry)
             return
 
         try:
@@ -446,9 +515,9 @@ class Gateway:
                 except (ConnectionError, OSError):
                     pass
                 client_writer.close()
-                _record(self.project, ip, request_line, head.split(" ")[1],
+                _record(label, ip, request_line, head.split(" ")[1],
                         bytes_in, len(resp_body),
-                        int((time.time() - started) * 1000), False)
+                        int((time.time() - started) * 1000), False, self.entry)
                 return
 
         if method != "OPTIONS" and not self._authorized(headers):
@@ -466,22 +535,39 @@ class Gateway:
             except (ConnectionError, OSError):
                 pass
             client_writer.close()
-            _record(self.project, ip, request_line, "401", bytes_in, 0,
-                    int((time.time() - started) * 1000), False)
+            _record(label, ip, request_line, "401", bytes_in, 0,
+                    int((time.time() - started) * 1000), False, self.entry)
+            return
+
+        # self-report instead of a blind proxy error: the message here and
+        # the UI state strip use the SAME strings (single source in the
+        # manager's resolver), so agent-side errors and UI states never drift
+        if resolve_err:
+            try:
+                client_writer.write(self._json_response(
+                    f"HTTP/1.1 {resolve_status or 503}", resolve_err))
+                await client_writer.drain()
+            except (ConnectionError, OSError):
+                pass
+            client_writer.close()
+            _record(label, ip, request_line, str(resolve_status or 503),
+                    bytes_in, 0, int((time.time() - started) * 1000), False,
+                    self.entry)
             return
 
         target_reader = target_writer = None
         if method == "GET" and path.rstrip("/") == "/docs":
-            await self._serve_docs(client_writer, ip, request_line, bytes_in, started)
+            await self._serve_docs(client_writer, ip, request_line, bytes_in,
+                                   started, target_port, label, self.entry)
             return
         if method == "GET" and path.startswith("/-/swagger/"):
             await self._serve_swagger_asset(
                 client_writer, path[len("/-/swagger/"):], ip, request_line,
-                bytes_in, started)
+                bytes_in, started, label, self.entry)
             return
         for attempt in range(3):
             try:
-                target_reader, target_writer = await asyncio.open_connection("127.0.0.1", self.target_port)
+                target_reader, target_writer = await asyncio.open_connection("127.0.0.1", target_port)
                 break
             except OSError:
                 if attempt < 2:
@@ -493,14 +579,15 @@ class Gateway:
             except (ConnectionError, OSError):
                 pass
             client_writer.close()
-            _record(self.project, ip, "upstream-unavailable", "502", bytes_in, 0,
-                    int((time.time() - started) * 1000), False)
+            _record(label, ip, "upstream-unavailable", "502", bytes_in, 0,
+                    int((time.time() - started) * 1000), False, self.entry)
             return
 
         status_line_box: list = []
         bytes_out = 0
         try:
-            target_writer.write(self._rewrite_head(head_full, self.target_port) + bytes(body))
+            target_writer.write(self._rewrite_head(
+                head_full, target_port, upstream_key) + bytes(body))
             await target_writer.drain()
             while True:
                 data = await target_reader.read(65536)
@@ -522,7 +609,7 @@ class Gateway:
             except Exception:
                 pass
         _record(
-            self.project,
+            label,
             ip,
             request_line,
             status_line_box[0] if status_line_box else "",
@@ -530,4 +617,5 @@ class Gateway:
             bytes_out,
             int((time.time() - started) * 1000),
             False,
+            self.entry,
         )

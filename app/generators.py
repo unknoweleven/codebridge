@@ -135,36 +135,46 @@ def zrok_binary() -> str:
     return paths.bundled("zrok2.exe" if sys.platform == "win32" else "zrok2")
 
 
-def zrok_share_name(cfg: dict, project: dict, kind: str) -> str:
-    return f"cb-{slugify(project['name'])}-{kind}"
+# --- entry pool (v0.6.37): shares/proxies follow ENTRIES, not projects ------
+# A migrated entry keeps the legacy share/proxy name (cb-<slug>-<kind>) so the
+# public URL of an adopted project is byte-identical after the upgrade.
+
+def zrok_share_name(cfg: dict, entry: dict, kind: str) -> str:
+    return f"cb-{slugify(entry['name'])}-{kind}"
 
 
-def zrok_share_command(cfg: dict, project: dict, kind: str) -> list[str]:
-    port_key = "gw_mcp" if kind == "mcp" else "gw_rest"
+def zrok_share_command(cfg: dict, entry: dict, kind: str) -> list[str]:
+    port_key = "front_mcp" if kind == "mcp" else "front_rest"
     cmd = [
         str(zrok_binary()),
         "share",
         "public",
         "--headless",
-        f"http://127.0.0.1:{project['ports'][port_key]}",
+        f"http://127.0.0.1:{entry['ports'][port_key]}",
     ]
     if cfg["zrok"].get("unique_names"):
-        cmd += ["-n", f"public:{zrok_share_name(cfg, project, kind)}"]
+        cmd += ["-n", f"public:{zrok_share_name(cfg, entry, kind)}"]
     return cmd
 
 
 def zrok_signature(cfg: dict) -> str:
+    """Per-entry share plan signature: adding/removing one entry changes only
+    that entry's share (the manager reconciles per-key), never the others."""
     z = cfg["zrok"]
     parts = [
         "enabled" if z.get("enabled") else "off",
         z.get("api_endpoint", ""),
         "named" if z.get("unique_names") else "ephemeral",
     ]
-    for proj in cfg["projects"]:
-        if proj.get("enabled", True):
-            ports = proj["ports"]
-            parts.append(f"{proj['name']}:{ports['gw_mcp']}:{ports['gw_rest']}")
+    for e in cfg.get("entries") or []:
+        if e.get("enabled", True):
+            ports = e["ports"]
+            parts.append(f"{e['name']}:{ports['front_mcp']}:{ports['front_rest']}")
     return "|".join(parts)
+
+
+def enabled_entries(cfg: dict) -> list[dict]:
+    return [e for e in cfg.get("entries") or [] if e.get("enabled", True)]
 
 
 def render_frpc_toml(cfg: dict) -> str:
@@ -177,14 +187,12 @@ def render_frpc_toml(cfg: dict) -> str:
         lines.append(f'auth.token = "{frp["token"]}"')
     proxy_protocol = bool(frp.get("proxy_protocol", True))
 
-    for proj in cfg["projects"]:
-        if not proj.get("enabled", True):
-            continue
-        slug = slugify(proj["name"])
-        ports = proj["ports"]
+    for entry in enabled_entries(cfg):
+        slug = slugify(entry["name"])
+        ports = entry["ports"]
         for kind, local_key, remote_key in (
-            ("mcp", "gw_mcp", "remote_mcp"),
-            ("rest", "gw_rest", "remote_rest"),
+            ("mcp", "front_mcp", "remote_mcp"),
+            ("rest", "front_rest", "remote_rest"),
         ):
             lines += [
                 "",
@@ -235,6 +243,44 @@ def project_endpoints(cfg: dict, project: dict, zrok_urls: dict | None = None) -
     ports = project["ports"]
     mcp_port = ports["remote_mcp"] if public else ports["gw_mcp"]
     rest_port = ports["remote_rest"] if public else ports["gw_rest"]
+    return {
+        "mcp": f"http://{host}:{mcp_port}/mcp",
+        "rest": f"http://{host}:{rest_port}",
+        "docs": f"http://{host}:{rest_port}/docs",
+        "via_tunnel": public,
+        "tunnel_pending": False,
+    }
+
+
+def entry_endpoints(cfg: dict, entry: dict, zrok_urls: dict | None = None) -> dict:
+    """Public/local addresses of ONE entry (the entry panel's address column
+    and the per-entry briefing). Shape matches project_endpoints so the UI
+    hint logic (tunnel_pending / via_tunnel) is unchanged."""
+    ports = entry["ports"]
+    if tunnel_provider(cfg) == "zrok":
+        urls = (zrok_urls or {}).get(entry["name"], {})
+        mcp_url = urls.get("mcp", "")
+        rest_url = urls.get("rest", "")
+        if mcp_url or rest_url:
+            return {
+                "mcp": f"{mcp_url}/mcp" if mcp_url else "",
+                "rest": rest_url,
+                "docs": f"{rest_url}/docs" if rest_url else "",
+                "via_tunnel": True,
+                "tunnel_pending": False,
+            }
+        return {
+            "mcp": f"http://127.0.0.1:{ports['front_mcp']}/mcp",
+            "rest": f"http://127.0.0.1:{ports['front_rest']}",
+            "docs": f"http://127.0.0.1:{ports['front_rest']}/docs",
+            "via_tunnel": True,
+            "tunnel_pending": True,
+        }
+    frp = cfg["frp"]
+    public = bool(frp.get("enabled") and frp.get("server_addr"))
+    host = frp["server_addr"] if public else "127.0.0.1"
+    mcp_port = ports["remote_mcp"] if public else ports["front_mcp"]
+    rest_port = ports["remote_rest"] if public else ports["front_rest"]
     return {
         "mcp": f"http://{host}:{mcp_port}/mcp",
         "rest": f"http://{host}:{rest_port}",

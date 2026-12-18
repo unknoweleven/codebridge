@@ -57,7 +57,6 @@ def test_start_success_clears_previous_error(monkeypatch, tmp_path):
     monkeypatch.setattr(pm, "wait_http_ready", lambda *a, **k: True)
     monkeypatch.setattr(pm, "sync_serena_project_config",
                         lambda project: "serena project.yml: no changes")
-    monkeypatch.setattr(mgr, "_start_project_gateways", lambda project, mcp_target=None: None)
     project = make_cfg()["projects"][0]
     result = mgr.start_project(make_cfg(), project)
     assert result == {"serena": True, "mcpo": True, "hub": True}

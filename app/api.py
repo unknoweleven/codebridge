@@ -13,9 +13,10 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from . import generators
-from .briefing import build_briefing
+from .briefing import build_briefing, build_entry_briefing
 from .checks import run_checks
-from .config_store import auto_ports, validate
+from .config_store import (alloc_entry_ports, auto_ports, validate,
+                           derive_entry_name, ENTRY_NAME_RE, ENTRY_MAX)
 from .config_store import ConfigStore
 from .diagnostics import collect as collect_diagnostics
 from .gateway import clear_access_log, query_access
@@ -46,6 +47,26 @@ class TestModel(BaseModel):
 
 class TestServerModel(BaseModel):
     name: str  # external MCP server registry name
+
+
+class AddEntryModel(BaseModel):
+    name: str
+    api_key: str = ""
+    project: str = ""
+
+
+class UpdateEntryModel(BaseModel):
+    enabled: bool | None = None
+    api_key: str | None = None
+
+
+class PairingModel(BaseModel):
+    project: str | None = None
+
+
+class EntryTestModel(BaseModel):
+    name: str
+    kind: str  # "mcp" | "rest"
 
 
 class AddProjectModel(BaseModel):
@@ -91,15 +112,52 @@ def _str_or_list(value) -> list[str]:
     return [str(part).strip() for part in value if str(part).strip()]
 
 
+def _format_access(acc: dict) -> list[str]:
+    """Render query_access rows as log lines (shared by project and entry
+    log panels)."""
+    lines = []
+    for row in acc.get("rows", []):
+        # rows carry: ts, ip, project, entry, request_line, status_line,
+        # bytes_in, bytes_out, duration_ms, blocked
+        when = time.strftime("%m-%d %H:%M:%S", time.localtime(row["ts"]))
+        who = row.get("entry") or row.get("project") or ""
+        lines.append(
+            f"{when}  {row['ip']:<15}  {row['request_line']}"
+            f"  ->  {row['status_line']}  {row['duration_ms']}ms"
+            + (f"  [{who}]" if who else "")
+            + ("  [BLOCKED]" if row["blocked"] else ""))
+    return lines
+
+
 def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     router = APIRouter(prefix="/api")
 
-    def _oauth_project_or_404(name: str) -> dict:
-        cfg = store.load()
-        project = next((p for p in cfg["projects"] if p["name"] == name), None)
-        if project is None:
-            raise HTTPException(404, f"工程不存在: {name}")
-        return project
+    def _entry_or_404(cfg: dict, name: str) -> dict:
+        e = next((e for e in cfg.get("entries") or []
+                  if e.get("name") == name), None)
+        if e is None:
+            raise HTTPException(404, f"入口不存在: {name}")
+        return e
+
+    def entry_list(cfg: dict) -> list[dict]:
+        st = manager.status()
+        urls = manager.zrok_public_urls()
+        out = []
+        for e in cfg.get("entries") or []:
+            proj = next((p for p in cfg["projects"]
+                         if p["name"] == e.get("project")), None) \
+                if e.get("project") else None
+            out.append({
+                "name": e["name"],
+                "enabled": e.get("enabled", True),
+                "api_key": e.get("api_key", ""),
+                "project": e.get("project", ""),
+                "project_exists": proj is not None,
+                "ports": e.get("ports", {}),
+                "endpoints": generators.entry_endpoints(cfg, e, zrok_urls=urls),
+                "runtime": st.get("entries", {}).get(e["name"], {}),
+            })
+        return out
 
     def project_list(cfg: dict) -> list[dict]:
         status = manager.status()["projects"]
@@ -133,7 +191,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
     @router.get("/config")
     def get_config() -> dict:
         cfg = store.load()
-        return {"config": cfg, "validation": validate(cfg), "projects": project_list(cfg)}
+        return {"config": cfg, "validation": validate(cfg),
+                "projects": project_list(cfg), "entries": entry_list(cfg)}
 
     @router.put("/config")
     def put_config(model: ConfigModel) -> dict:
@@ -178,15 +237,32 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             "serena_dashboard": model.serena_dashboard,
             "ports": auto_ports(index=len(old["projects"]), overrides=model.ports, frp=old["frp"]),
         }
-        new = store.save({**old, "projects": old["projects"] + [project]})
+        # every project gets its own door by default (adoption continuity):
+        # named after the project, paired to it, own api_key inherited.
+        # Non-ASCII / too-long project names get a legal derived name — a
+        # Chinese project name must not break project creation.
+        entry_name = derive_entry_name(name, old.get("entries") or [],
+                                       index=len(old.get("entries") or []))
+        entry = {
+            "name": entry_name,
+            "enabled": True,
+            "api_key": model.api_key,
+            "project": name,
+            "ports": alloc_entry_ports(old),
+            "oauth": {"pairing_code": "", "clients": []},
+        }
+        new = store.save({**old, "projects": old["projects"] + [project],
+                          "entries": (old.get("entries") or []) + [entry]})
         errors = validate(new)
         if errors:
             store.save(old)
             raise HTTPException(400, "; ".join(errors))
         if model.start and model.enabled:
             manager.start_project_async(new, project)   # background: never block
+        manager.sync_entries(new)
         manager._sync_tunnel(new)
-        return {"projects": project_list(new), "status": manager.status()}
+        return {"projects": project_list(new), "entries": entry_list(new),
+                "status": manager.status()}
 
     @router.put("/projects")
     def update_project(model: UpdateProjectModel) -> dict:
@@ -233,10 +309,20 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         old = store.load()
         if not any(p["name"] == model.name for p in old["projects"]):
             raise HTTPException(404, f"工程不存在: {model.name}")
+        # hard guard (not just UI): a deleted project must never leave an
+        # entry pointing into the void
+        bound = [e["name"] for e in old.get("entries") or []
+                 if e.get("project") == model.name]
+        if bound:
+            raise HTTPException(
+                409, f"工程 {model.name} 被入口 {'、'.join(bound)} 绑定 —— "
+                     "请先删除该入口或把入口配对到其他工程,再删除工程")
         manager.stop_project(model.name)
         new = store.save({**old, "projects": [p for p in old["projects"] if p["name"] != model.name]})
+        manager.sync_entries(new)
         manager._sync_tunnel(new)
-        return {"projects": project_list(new), "status": manager.status()}
+        return {"projects": project_list(new), "entries": entry_list(new),
+                "status": manager.status()}
 
     @router.post("/projects/start")
     def start_project(model: NameModel) -> dict:
@@ -301,10 +387,164 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         return {"kind": model.kind, "local": local, "remote": remote,
                 "ok": ok, "summary": summary}
 
-    @router.get("/projects/{name}/oauth")
-    def get_oauth(name: str) -> dict:
-        project = _oauth_project_or_404(name)
-        oauth = project.get("oauth") or {}
+    # ------------------------------------------------------------------
+    # Entry pool API (v0.6.37): CRUD + hot pairing + per-entry OAuth.
+    # Entries own the public doors; OAuth moved here from projects (the
+    # adoption migration carried every existing client/pairing code over).
+    # ------------------------------------------------------------------
+
+    @router.get("/entries")
+    def get_entries() -> dict:
+        cfg = store.load()
+        return {"entries": entry_list(cfg)}
+
+    @router.post("/entries")
+    def add_entry(model: AddEntryModel) -> dict:
+        old = store.load()
+        name = model.name.strip()
+        if not name:
+            raise HTTPException(400, "入口名称必填")
+        if not ENTRY_NAME_RE.match(name):
+            raise HTTPException(
+                400, "入口名称不合法:只能用字母/数字/下划线/连字符(1~32 位);"
+                     "入口名创建后不可改,想换名请删除重建")
+        if any(e.get("name") == name for e in old.get("entries") or []):
+            raise HTTPException(409, f"入口名称已存在: {name}")
+        if len(old.get("entries") or []) >= ENTRY_MAX:
+            raise HTTPException(400, f"入口数量已达上限({ENTRY_MAX})")
+        if model.project and not any(p["name"] == model.project
+                                     for p in old["projects"]):
+            raise HTTPException(404, f"配对的工程不存在: {model.project}")
+        entry = {
+            "name": name,
+            "enabled": True,
+            "api_key": model.api_key.strip(),
+            "project": model.project,
+            "ports": alloc_entry_ports(old),
+            "oauth": {"pairing_code": "", "clients": []},
+        }
+        new = store.save({**old, "entries": (old.get("entries") or []) + [entry]})
+        errors = validate(new)
+        if errors:
+            store.save(old)
+            raise HTTPException(400, "; ".join(errors))
+        manager.sync_entries(new)
+        manager._sync_tunnel(new)
+        return {"entries": entry_list(new), "status": manager.status()}
+
+    @router.put("/entries/{name}")
+    def update_entry(name: str, model: UpdateEntryModel) -> dict:
+        old = store.load()
+        e = _entry_or_404(old, name)
+
+        def apply(entry: dict) -> None:
+            if model.enabled is not None:
+                entry["enabled"] = model.enabled
+            if model.api_key is not None:
+                entry["api_key"] = model.api_key.strip()
+        target = next((e for e in old.get("entries") or []
+                       if e.get("name") == name), None)
+        apply(target)
+        # validate BEFORE persisting: rolling back by re-saving the already
+        # mutated dict would write the invalid state to disk
+        errors = validate(old)
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        new = store.save(old)
+        # hot path: pairing/label/api_key apply in place, sockets untouched
+        manager.sync_entries(new)
+        return {"entries": entry_list(new), "status": manager.status()}
+
+    @router.put("/entries/{name}/pairing")
+    def set_pairing(name: str, model: PairingModel) -> dict:
+        old = store.load()
+        _entry_or_404(old, name)
+        project = (model.project or "").strip()
+        if project and not any(p["name"] == project for p in old["projects"]):
+            raise HTTPException(404, f"配对的工程不存在: {project}")
+        target = next((e for e in old.get("entries") or []
+                       if e.get("name") == name), None)
+        target["project"] = project
+        errors = validate(old)
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        new = store.save(old)
+        # HOT switch: no gateway restart, tokens stay valid; the next request
+        # already resolves to the new backend
+        manager.apply_entry_pairing(new, name)
+        return {"entries": entry_list(new), "status": manager.status(),
+                "note": "已热切换:入口地址与密钥不变,正在进行的 MCP 会话需重新 initialize"}
+
+    @router.delete("/entries/{name}")
+    def delete_entry(name: str) -> dict:
+        old = store.load()
+        _entry_or_404(old, name)
+        new = store.save({**old, "entries": [e for e in old.get("entries") or []
+                                             if e.get("name") != name]})
+        manager.sync_entries(new)
+        manager._sync_tunnel(new)
+        return {"entries": entry_list(new), "status": manager.status()}
+
+    @router.get("/entries/{name}/briefing")
+    def entry_briefing(name: str) -> dict:
+        cfg = store.load()
+        e = _entry_or_404(cfg, name)
+        project = next((p for p in cfg["projects"]
+                        if p["name"] == e.get("project")), None) \
+            if e.get("project") else None
+        endpoints = generators.entry_endpoints(cfg, e,
+                                               zrok_urls=manager.zrok_public_urls())
+        status = manager.status()
+        if project is not None:
+            project = dict(project,
+                           status=status["projects"].get(project["name"], {}))
+        text = build_entry_briefing(cfg, e, project, endpoints)
+        return {"entry": name, "project": e.get("project", ""),
+                "briefing": text}
+
+    @router.post("/entries/test")
+    def test_entry(model: EntryTestModel) -> dict:
+        cfg = store.load()
+        e = _entry_or_404(cfg, model.name)
+        if model.kind not in ("mcp", "rest"):
+            raise HTTPException(400, "测试类型必须是 mcp 或 rest")
+        key = e.get("api_key", "")
+        ep = generators.entry_endpoints(cfg, e, manager.zrok_public_urls())
+        local_url = (f"http://127.0.0.1:{e['ports']['front_mcp']}/mcp"
+                     if model.kind == "mcp"
+                     else f"http://127.0.0.1:{e['ports']['front_rest']}")
+        if model.kind == "mcp":
+            local = probe_mod.probe_mcp_url(local_url, key)
+        else:
+            local = probe_mod.probe_rest_url(local_url, key)
+        remote = None
+        if ep.get("via_tunnel") and not ep.get("tunnel_pending"):
+            remote_url = ep["mcp"] if model.kind == "mcp" else ep["rest"]
+            if remote_url and remote_url != local_url:
+                if model.kind == "mcp":
+                    remote = probe_mod.probe_mcp_url(remote_url, key)
+                else:
+                    remote = probe_mod.probe_rest_url(remote_url, key)
+        ok = local["ok"] and (remote is None or remote["ok"])
+        local_txt = (f"{local['summary']}({local['latency_ms']}ms)"
+                     if local["ok"] else local["error"])
+        summary = f"本地:{local_txt}"
+        if remote is None:
+            summary += ";公网:未启用隧道(仅本机/局域网可用)"
+        elif remote["ok"]:
+            summary += f";公网隧道:{remote['summary']}({remote['latency_ms']}ms)"
+        else:
+            summary += f";公网隧道:异常({remote['error']})"
+        return {"kind": model.kind, "entry": model.name, "local": local,
+                "remote": remote, "ok": ok, "summary": summary}
+
+    # --- per-entry OAuth (default client / clients / pairing code) ---
+
+    @router.get("/entries/{name}/oauth")
+    def get_entry_oauth(name: str) -> dict:
+        cfg = store.load()
+        e = _entry_or_404(cfg, name)
+        oauth = e.get("oauth") or {}
         default_client = next(
             (c for c in oauth.get("clients") or [] if c.get("default")), None)
         if default_client is None:
@@ -320,8 +560,8 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                               "kind": "manual",
                               "default": True,
                               "created": time.strftime("%Y-%m-%d %H:%M")}
-            store.upsert_oauth_client(name, default_client)
-            manager.sync_oauth(name)
+            store.upsert_entry_oauth_client(name, default_client)
+            manager.sync_entry_oauth(name)
         clients = []
         for c in oauth.get("clients") or []:
             if c.get("default"):
@@ -336,12 +576,12 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                             "client_secret": default_client.get("client_secret", ""),
                             "name": default_client.get("name", "")},
                 "clients": clients,
-                "running": manager.status()["projects"].get(
+                "running": manager.status().get("entries", {}).get(
                     name, {}).get("gateway", False)}
 
-    @router.post("/projects/{name}/oauth/clients")
-    def add_oauth_client(name: str, model: OAuthClientModel) -> dict:
-        project = _oauth_project_or_404(name)
+    @router.post("/entries/{name}/oauth/clients")
+    def add_entry_oauth_client(name: str, model: OAuthClientModel) -> dict:
+        _entry_or_404(store.load(), name)
         cid = model.client_id.strip()
         from .config_store import OAUTH_CLIENT_ID_RE
         if not OAUTH_CLIENT_ID_RE.match(cid):
@@ -351,25 +591,25 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                   "name": (model.name or "").strip()[:60],
                   "kind": "manual",
                   "created": time.strftime("%Y-%m-%d %H:%M")}
-        store.upsert_oauth_client(name, client)
-        manager.sync_oauth(name)
+        store.upsert_entry_oauth_client(name, client)
+        manager.sync_entry_oauth(name)
         return {"ok": True}
 
-    @router.delete("/projects/{name}/oauth/clients/{client_id}")
-    def remove_oauth_client(name: str, client_id: str) -> dict:
-        project = _oauth_project_or_404(name)
+    @router.delete("/entries/{name}/oauth/clients/{client_id}")
+    def remove_entry_oauth_client(name: str, client_id: str) -> dict:
+        e = _entry_or_404(store.load(), name)
         if any(c.get("default") and c.get("client_id") == client_id
-               for c in (project.get("oauth") or {}).get("clients") or []):
-            raise HTTPException(400, "默认客户端不能吊销,需要时用「换一个 secret」作废旧凭据")
-        removed = store.remove_oauth_client(name, client_id)
-        manager.sync_oauth(name)
+               for c in (e.get("oauth") or {}).get("clients") or []):
+            raise HTTPException(400, "默认客户端不能吊销,需要时用「换一个 secret」作废旧凭证")
+        removed = store.remove_entry_oauth_client(name, client_id)
+        manager.sync_entry_oauth(name)
         return {"ok": True, "removed": removed}
 
-    @router.post("/projects/{name}/oauth/default/rotate")
-    def rotate_default_client(name: str) -> dict:
+    @router.post("/entries/{name}/oauth/default/rotate")
+    def rotate_entry_default_client(name: str) -> dict:
         import secrets as _secrets
-        project = _oauth_project_or_404(name)
-        oauth = project.get("oauth") or {}
+        e = _entry_or_404(store.load(), name)
+        oauth = e.get("oauth") or {}
         target = next(
             (c for c in oauth.get("clients") or [] if c.get("default")), None)
         if target is None:
@@ -377,18 +617,18 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                       "kind": "manual", "default": True}
         target = dict(target)
         target["client_secret"] = _secrets.token_urlsafe(24)
-        store.upsert_oauth_client(name, target)
-        manager.sync_oauth(name)
+        store.upsert_entry_oauth_client(name, target)
+        manager.sync_entry_oauth(name)
         return {"client_id": target["client_id"],
                 "client_secret": target["client_secret"]}
 
-    @router.post("/projects/{name}/oauth/pairing")
-    def rotate_pairing(name: str) -> dict:
-        _oauth_project_or_404(name)
+    @router.post("/entries/{name}/oauth/pairing")
+    def rotate_entry_pairing(name: str) -> dict:
+        _entry_or_404(store.load(), name)
         import secrets as _secrets
         code = "-".join(_secrets.token_hex(2) for _ in range(2)).upper()
-        store.set_pairing_code(name, code)
-        manager.sync_oauth(name)
+        store.set_entry_pairing_code(name, code)
+        manager.sync_entry_oauth(name)
         return {"pairing_code": code}
 
     @router.post("/mcp_servers/test")
@@ -432,6 +672,10 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             p["name"]: generators.project_endpoints(cfg, p, zrok_urls=urls)
             for p in cfg["projects"]
         }
+        st["entry_endpoints"] = {
+            e["name"]: generators.entry_endpoints(cfg, e, zrok_urls=urls)
+            for e in cfg.get("entries") or []
+        }
         return st
 
     @router.get("/projects/{name}/briefing")
@@ -440,30 +684,41 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         project = next((p for p in cfg["projects"] if p["name"] == name), None)
         if project is None:
             raise HTTPException(404, "工程不存在")
-        endpoints = generators.project_endpoints(
-            cfg, project, zrok_urls=manager.zrok_public_urls())
+        urls = manager.zrok_public_urls()
+        # the entry is the real front door now: if an enabled entry is paired
+        # to this project, its briefing (entry addresses + entry api_key) is
+        # what an agent must follow; the legacy project briefing stays as the
+        # fallback for entries-less configs
+        entry = next((e for e in cfg.get("entries") or []
+                      if e.get("project") == name and e.get("enabled", True)),
+                     None)
+        if entry is not None:
+            endpoints = generators.entry_endpoints(cfg, entry, zrok_urls=urls)
+            return {"project": name, "entry": entry["name"],
+                    "briefing": build_entry_briefing(
+                        cfg, entry, project, endpoints)}
+        endpoints = generators.project_endpoints(cfg, project, zrok_urls=urls)
         enriched = dict(project,
                         status=manager.status()["projects"].get(name, {}))
         return {"project": name, "briefing": build_briefing(cfg, enriched, endpoints)}
 
     @router.get("/logs")
-    def logs(project: str, comp: str) -> dict:
+    def logs(project: str, comp: str, entry: str | None = None) -> dict:
+        if entry:
+            # entry-scoped panel: access records of the entry gateways and
+            # the per-entry zrok share processes (key entry:{name}:zrok_*)
+            if comp not in ("gateway", "access", "zrok_mcp", "zrok_rest"):
+                raise HTTPException(404, "未知组件")
+            if comp in ("gateway", "access"):
+                lines = _format_access(query_access(limit=200, entry=entry))
+            else:
+                lines = manager.logs(f"entry:{entry}", comp)
+            return {"project": entry, "comp": comp, "lines": lines}
         if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest",
-                        "gateway"):
+                        "gateway", "access"):
             raise HTTPException(404, "未知组件")
-        if comp == "gateway":
-            acc = query_access(limit=200, project=project)
-            lines = []
-            for row in acc.get("rows", []):
-                # query_access returns dict rows (keys: ts, ip, project,
-                # request_line, status_line, bytes_in, bytes_out,
-                # duration_ms, blocked)
-                when = time.strftime("%m-%d %H:%M:%S",
-                                     time.localtime(row["ts"]))
-                lines.append(
-                    f"{when}  {row['ip']:<15}  {row['request_line']}"
-                    f"  ->  {row['status_line']}  {row['duration_ms']}ms"
-                    + ("  [BLOCKED]" if row["blocked"] else ""))
+        if comp in ("gateway", "access"):
+            lines = _format_access(query_access(limit=200, project=project))
             if not lines:
                 lines = ["（暂无访问记录 —— 网关每收到一个请求就记一行；"
                          "也可在「访问记录」里看完整表格）"]
@@ -525,10 +780,11 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                     f"{shares}/{total} 运行中")
             urls = zst.get("urls") or {}
             n = sum(len(v) for v in urls.values())
-            enabled = [p for p in cfg["projects"] if p.get("enabled", True)]
-            expect = 2 * len(enabled)
+            enabled_entries = [e for e in cfg.get("entries") or []
+                               if e.get("enabled", True)]
+            expect = 2 * len(enabled_entries)
             add("zrok 公网地址", n == expect and expect > 0,
-                f"{n}/{expect} 个(每工程 2 个: MCP + REST)" if expect else "无启用工程")
+                f"{n}/{expect} 个(每入口 2 个: MCP + REST)" if expect else "无启用入口")
         frp = cfg["frp"]
         if provider == "frp":
             add("frpc.exe", bundled_exists(paths.bundled("frpc.exe")),
@@ -582,6 +838,24 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
             add("外部 MCP hub 进程", hub_running == len(hub_projects) and bool(hub_projects),
                 f"{hub_running}/{len(hub_projects)} 运行中" if hub_projects else "无工程引用外部 MCP")
 
+        # --- entry gateways (the front doors; projects behind them are
+        # judged by their own items below) ---
+        entries = cfg.get("entries") or []
+        if entries:
+            est = st.get("entries") or {}
+            bad = []
+            for e in entries:
+                en = e["name"]
+                if not e.get("enabled", True):
+                    continue  # intentionally off: not a health problem
+                s = est.get(en) or {}
+                if s.get("state") == "error" or not s.get("gateway"):
+                    err = s.get("error") or "网关未运行"
+                    bad.append(f"{en}: {err}")
+            add("入口网关", not bad,
+                f"{len(entries) - len(bad)}/{len(entries)} 正常" if not bad
+                else f"{len(entries) - len(bad)}/{len(entries)} 正常 — " + "; ".join(bad))
+
         # --- per-project process state ---
         for p in cfg["projects"]:
             s = st["projects"].get(p["name"], {})
@@ -616,8 +890,9 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         return collect_diagnostics(store, manager)
 
     @router.get("/access")
-    def access(limit: int = 100, project: str | None = None) -> dict:
-        data = query_access(min(limit, 500), project)
+    def access(limit: int = 100, project: str | None = None,
+               entry: str | None = None) -> dict:
+        data = query_access(min(limit, 500), project, entry)
         data["blocked_ips"] = store.load()["security"].get("blocked_ips", [])
         return data
 

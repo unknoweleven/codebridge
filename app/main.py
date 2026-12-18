@@ -62,6 +62,12 @@ def main() -> None:
         manager.sync_tunnel(store.load())
     except Exception:
         pass  # never block app boot on the tunnel; /api/envcheck reports it
+    # entry-pool doors listen from boot on: while projects are still starting
+    # they answer 503 with a self-explanation instead of connection-refused
+    try:
+        manager.sync_entries(store.load())
+    except Exception:
+        pass  # /api/envcheck reports entry gateway failures
     port = store.load()["ports"]["app"]
 
     if args.headless:
