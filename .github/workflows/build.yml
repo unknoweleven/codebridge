@@ -67,14 +67,36 @@ jobs:
           & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import fastmcp, mcp.server.stdio, pywintypes, win32api; print('hub_pkg import OK')"
           if ($LASTEXITCODE -ne 0) { throw "bundled hub_pkg import smoke test failed" }
           Remove-Item Env:\PYTHONPATH
-          # loose-app layout: app/*.py must be importable from the install
-          # root with the shipped runtime (deps come from _internal) - this
-          # is exactly how the updated app will run after an in-app patch
-          $code = "import sys; sys.path.insert(0, r'$env:TEMP\zipcheck\CodeBridge'); from app.version import __version__; import app.main; print('loose app import OK', __version__)"
-          $env:PYTHONPATH = "$env:TEMP\zipcheck\CodeBridge\_internal"
-          & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c $code
-          if ($LASTEXITCODE -ne 0) { throw "loose app import smoke test failed" }
-          Remove-Item Env:\PYTHONPATH
+          # loose-app layout end-to-end: run the frozen exe headless - the
+          # frozen PYZ provides deps while app/*.py is imported from the
+          # install root, exactly how the app runs after an in-app patch
+          $run = "$env:TEMP\zipcheck\run"
+          New-Item -ItemType Directory -Force $run | Out-Null
+          $exe = "$env:TEMP\zipcheck\CodeBridge\CodeBridge.exe"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--headless" -PassThru `
+            -WorkingDirectory "$env:TEMP\zipcheck\CodeBridge" `
+            -RedirectStandardOutput "$run\out.log" -RedirectStandardError "$run\err.log"
+          $ok = $false
+          try {
+            foreach ($i in 1..40) {
+              if ($proc.HasExited) { break }
+              Start-Sleep -Milliseconds 500
+              try {
+                $v = Invoke-RestMethod "http://127.0.0.1:8300/api/version" -TimeoutSec 2
+                if ($v.version -eq "${{ steps.ver.outputs.version }}") { $ok = $true; break }
+              } catch { }
+            }
+          } finally {
+            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch { }
+          }
+          if (-not $ok) {
+            Write-Host "--- exit code:" $proc.ExitCode
+            Write-Host "--- stdout:"; Get-Content "$run\out.log" -ErrorAction SilentlyContinue
+            Write-Host "--- stderr:"; Get-Content "$run\err.log" -ErrorAction SilentlyContinue
+            Write-Host "--- app log:"; Get-ChildItem "$env:TEMP\zipcheck\CodeBridge\logs" -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -Tail 30 }
+            throw "headless smoke test failed: exe did not serve /api/version with the right version"
+          }
+          Write-Host "headless loose-app smoke test OK"
 
       - name: Generate manifest + incremental patch
         env:
