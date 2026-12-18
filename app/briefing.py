@@ -28,7 +28,13 @@ def _entries(cfg: dict, project: dict, endpoints: dict) -> list[tuple[str, str, 
     omitting it."""
     ports = project["ports"]
     rows: list[tuple[str, str, str]] = []
-    has_public = bool(endpoints.get("via_tunnel") and endpoints.get("mcp"))
+    # tunnel_pending means "tunnel enabled but no public URL yet": the local
+    # address in the endpoints dict is a FALLBACK, never a public entrance.
+    # Without this check the briefing labeled 127.0.0.1:9201 as "公网入口(zrok
+    # 隧道)" while the share was still down -- exactly the misleading state
+    # users reported ("须知里也是 127.0.0.1").
+    has_public = bool(endpoints.get("via_tunnel") and endpoints.get("mcp")
+                      and not endpoints.get("tunnel_pending"))
     provider = tunnel_provider(cfg)
     if provider == "zrok":
         if has_public:

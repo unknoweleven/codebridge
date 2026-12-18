@@ -8,7 +8,13 @@ $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
 $ZrokVersion = "2.0.11"
 $FastmcpVersion = "4.2.7"
-$SerenaRef = "v2.1.0"   # pin: HEAD drift would silently change the bundled tree (and bloat patches)
+# Pin to a COMMIT, not a tag: a tag can be OLDER than the serena that already
+# wrote the user's shared ~/.serena state (pickles reference class paths like
+# serena.dashboard.dashboard_api which only exist in the newer package layout
+# - pinning v2.1.0 made bundled serena crash fatally on unpickling news_read.pkl).
+# A commit pin is drift-free AND forward-compatible with that state.
+# Upgrade deliberately: update the sha, bump version, ship a release.
+$SerenaRef = "15c49a362957deeb31adacabe482ec1e32b1667c"
 $Pywin32Version = "312"
 
 if (-not (Test-Path .venv)) { python -m venv .venv }

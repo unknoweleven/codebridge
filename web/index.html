@@ -116,9 +116,6 @@
     <div class="spacer"></div>
     <button class="ghost" onclick="openAccess()">访问记录</button>
     <button class="ghost" onclick="openDiagnostics()">诊断</button>
-    <button class="ghost" onclick="startAll()">全部启动</button>
-    <button class="ghost" onclick="stopAll()">全部停止</button>
-    <button onclick="openAdd()">+ 添加工程</button>
   </div>
   <div class="sub">入口是 agent 连接的大门 —— 地址、密钥、OAuth 都属于入口,固定不变;工程是后台服务,可随时热切换。</div>
 
@@ -136,24 +133,23 @@
       <button class="small ghost" style="flex:none" onclick="dismissUpgradeBanner()">不再显示</button>
     </div>
     <div class="row" style="margin:0 0 12px;align-items:center">
-      <div style="flex:1" class="hint">每个入口有固定地址与密钥;下面的「配对」决定它接哪个工程,即选即切、地址与密钥不变。</div>
+      <div style="flex:1" class="hint">每个入口有固定地址与密钥;卡片上的配对下拉决定它接哪个工程,即选即热切换、地址与密钥不变。</div>
       <button onclick="openEntryAdd()">+ 添加入口</button>
-    </div>
-    <div class="pwrap">
-      <h3 style="margin:0 0 6px">配对 — 入口 × 工程的热连线</h3>
-      <div class="hint">配对是独立的一层:左边是门,右边是后端;改下拉即热切换(地址与密钥不变,进行中的 MCP 会话需重新 initialize)。入口或工程谁启动、谁停止,都不动这条连线。</div>
-      <div class="etable-wrap"><table class="etable" id="pair_table"></table></div>
-      <div id="pair_empty" class="empty" style="display:none">还没有入口 — 在下方添加第一个门。</div>
     </div>
     <div id="entryCards" class="cards"></div>
     <div id="entryEmpty" class="empty" style="display:none">还没有入口。点「+ 添加入口」创建 agent 连接的大门;升级上来的工程应各有一个同名入口。</div>
   </div>
 
   <div id="page_projects" style="display:none">
-
+    <div class="row" style="margin:0 0 12px;align-items:center">
+      <div style="flex:1" class="hint">工程是后台的 Serena 服务;启动/停止在这里,接哪个入口由入口卡片上的配对下拉决定。</div>
+      <button class="ghost" onclick="startAll()">全部启动</button>
+      <button class="ghost" onclick="stopAll()">全部停止</button>
+      <button onclick="openAdd()">+ 添加工程</button>
+    </div>
 
   <div id="cards" class="cards"></div>
-  <div id="empty" class="empty" style="display:none">尚未添加工程。点击右上角「+ 添加工程」，把本地代码目录接入 Serena。</div>
+  <div id="empty" class="empty" style="display:none">尚未添加工程。点上方「+ 添加工程」，把本地代码目录接入 Serena。</div>
 
   </div>
 
@@ -316,7 +312,7 @@
     </div>
     </div>
     <div class="hint">工程内部的转发密钥;agent 真正要填的是入口的 API Key(入口行的「鉴权」)。保存后正在运行的工程会自动重启。</div>
-    <div class="hint" style="margin-top:8px">agent 连接用的<b>地址与密钥属于「入口」</b>——在「入口」页查看和复制(密钥 / OAuth 也在那里);这里只有工程内部端口。</div>
+    <div class="hint" style="margin-top:8px">agent 连接用的<b>地址与密钥属于「入口」</b>——在「入口」页查看和复制(入口卡片的「配置」按钮里也有);这里只有工程内部端口。</div>
     <label>Serena 工具集（context）</label>
     <select id="pt_context"></select>
     <div class="hint" id="ctx_hint"></div>
@@ -382,7 +378,7 @@
 
 <div class="modal-mask" id="m_eauth">
   <div class="modal">
-    <h3>密钥 / OAuth — <span id="et_name"></span></h3>
+    <h3>配置 — <span id="et_name"></span></h3>
     <div class="hint">给 <b>Gemini 等 OAuth 客户端</b>连接:展开下面的「OAuth」区,用默认客户端的 client_id / client_secret;普通 agent 用上面的 API Key(Bearer)。</div>
     <label>API Key(Bearer 鉴权密钥 —— agent 连接此入口时用;保存后立即生效,Agent 须知需同步)</label>
     <div style="display:flex;gap:6px">
@@ -478,6 +474,7 @@
 
 <script>
 let CFG = null;
+let LAST_STATUS = null;
 let currentLogs = { project: "", comps: [], comp: "" };
 let currentPorts = { project: "", ports: {} };
 
@@ -608,7 +605,6 @@ async function loadConfig() {
   maybeShowUpgradeBanner();
   renderCards();
   renderEntries();
-  renderPairing();
   fillEntryProjectSelect();
   fillTunnelForm();
   renderExtList();
@@ -1018,6 +1014,7 @@ async function refreshEnv() {
 async function refreshStatus() {
   try {
     const st = await jget("/api/status");
+    LAST_STATUS = st;
     if (st.frpc) {
       $("frp_state").textContent = "frpc 运行中";
     } else if (st.zrok && st.zrok.running) {
@@ -1061,7 +1058,6 @@ async function refreshStatus() {
     }
     renderCards();
     renderEntries();
-    renderPairing();
   } catch (e) { /* transient */ }
 }
 
@@ -1107,37 +1103,15 @@ function entryLamp(e) {
     `<span class="dot ${pair[0]}"></span>${pair[1]}</span>`;
 }
 
-function renderPairing() {
-  const tb = $("pair_table");
-  if (!tb) return;
-  const entries = CFG.entries || [];
-  $("pair_empty").style.display = entries.length ? "none" : "block";
-  tb.innerHTML = entries.map(e => {
-    const en = esc(e.name);
-    const stt = entryState(e);
-    const opts = ['<option value="">未配对</option>'].concat(
-      (CFG.projects || []).map(pr =>
-        `<option value="${esc(pr.name)}" ${e.project === pr.name ? "selected" : ""}>${esc(pr.name)}</option>`)).join("");
-    const dot = (ENTRY_STATE_LABEL[stt] || ["gy", stt])[0];
-    return `<tr id="pair_row_${en}">
-      <td style="padding:5px 8px"><b>${en}</b>${e.enabled === false ? ' <span class="msg">已停止</span>' : ""}</td>
-      <td style="padding:5px 2px;color:var(--dim)">→</td>
-      <td style="padding:5px 8px"><select onchange="setEntryPairing('${en}', this.value)">${opts}</select></td>
-      <td style="padding:5px 8px"><span class="svc" title="${esc((e.runtime || {}).error || "")}"><span class="dot ${dot}"></span>${esc(ENTRY_STATE_LONG[stt] || stt)}</span></td>
-    </tr>`;
-  }).join("");
-}
-
-function focusPairRow(name) {
-  showTab("entries");
-  const row = document.getElementById("pair_row_" + name);
-  if (!row) return;
-  row.scrollIntoView({ behavior: "smooth", block: "center" });
-  row.style.background = "rgba(88,166,255,.12)";
-  setTimeout(() => { row.style.background = ""; }, 1800);
-}
-
 const entryKeyShown = new Set();
+
+function tunnelPendingHint() {
+  const z = (LAST_STATUS || {}).zrok || {};
+  if (z.error) return "公网隧道未就绪 — " + z.error + " — 点「诊断」看 zrok 日志";
+  if (z.total && z.shares < z.total)
+    return "zrok share 未全部运行(" + z.shares + "/" + z.total + ") — 点「诊断」查看";
+  return "隧道建立中 — 公网地址就绪后卡片会自动切换";
+}
 
 function renderEntries() {
   const box = $("entryCards");
@@ -1149,8 +1123,11 @@ function renderEntries() {
     const key = e.api_key || "";
     const shown = entryKeyShown.has(e.name);
     const keyVal = key ? (shown ? key : "•".repeat(Math.min(Math.max(key.length, 8), 14))) : "(无鉴权)";
+    const pairOpts = ['<option value="">未配对</option>'].concat(
+      (CFG.projects || []).map(pr =>
+        `<option value="${esc(pr.name)}" ${e.project === pr.name ? "selected" : ""}>${esc(pr.name)}</option>`)).join("");
     const tun = ep.via_tunnel
-      ? (ep.tunnel_pending ? "隧道建立中 —— 先用本地地址" : "经公网隧道")
+      ? (ep.tunnel_pending ? tunnelPendingHint() : "经公网隧道")
       : "本地地址(未开公网隧道)";
     return `
     <div class="ecard" data-entry="${en}">
@@ -1158,8 +1135,8 @@ function renderEntries() {
         ${entryLamp(e)}
         <h3>${en}</h3>
         ${e.enabled === false ? '<span class="badge warn">已停止</span>' : ""}
-        <div class="pairing">当前服务 <b>${e.project ? esc(e.project) : "未配对"}</b>
-          <a class="lnk" onclick="focusPairRow('${en}')">在配对面板修改</a>
+        <div class="pairing">接
+          <select onchange="setEntryPairing('${en}', this.value)" title="热切换 — 地址与密钥不变">${pairOpts}</select>
         </div>
       </div>
       <div class="ep eaddr"><label>MCP</label>
@@ -1173,11 +1150,11 @@ function renderEntries() {
         ${key ? `<button class="small ghost" onclick="toggleEntryKey('${en}')">${shown ? "隐藏" : "显示"}</button>
         <button class="small ghost" onclick="copyEp(this)">复制</button>` : ""}
       </div>
-      <div class="hint">ⓘ ${esc(tun)}${e.project ? ` · 当前服务 <b>${esc(e.project)}</b>(热切换,地址与密钥不变)` : " · 尚未配对工程,连接会收到 503 自说明"}</div>
+      <div class="hint">ⓘ ${esc(tun)}${e.project ? "" : " · 尚未配对工程,连接会收到 503 自说明"}</div>
       <div class="foot2">
         <button class="small" onclick="copyAllEntry('${en}')">复制全部</button>
         <button class="small ghost" onclick="openEntryBriefing('${en}')">Agent 须知</button>
-        <button class="small ghost" onclick="openEntryAuth('${en}')">密钥 / OAuth</button>
+        <button class="small ghost" onclick="openEntryAuth('${en}')">配置</button>
         <button class="small ghost" onclick="testEntry('${en}','mcp')">测 MCP</button>
         <button class="small ghost" onclick="testEntry('${en}','rest')">测 REST</button>
         <button class="small ghost" onclick="openEntryLogs('${en}')">日志</button>
@@ -1259,7 +1236,6 @@ async function addEntry() {
     CFG.entries = d.entries;
     closeModal("m_eadd");
     renderEntries();
-    renderPairing();
     renderCards();
     toast(`入口 ${name} 已创建 —— 地址与密钥固定,可在卡片上复制`);
   } catch (e) { toast("添加失败: " + e.message); }
@@ -1270,10 +1246,9 @@ async function setEntryPairing(name, project) {
     const d = await jput(`/api/entries/${encodeURIComponent(name)}/pairing`, { project });
     CFG.entries = d.entries;
     renderEntries();
-    renderPairing();
     renderCards();
     toast(d.note || "已切换配对", 6000);
-  } catch (e) { toast("切换失败: " + e.message); renderEntries(); renderPairing(); }
+  } catch (e) { toast("切换失败: " + e.message); renderEntries(); }
 }
 
 async function toggleEntry(name, currentlyOff) {
@@ -1281,7 +1256,6 @@ async function toggleEntry(name, currentlyOff) {
     const d = await jput(`/api/entries/${encodeURIComponent(name)}`, { enabled: currentlyOff });
     CFG.entries = d.entries;
     renderEntries();
-    renderPairing();
     renderCards();
     toast(currentlyOff ? "入口已启用" : "入口已停止");
   } catch (e) { toast("失败: " + e.message); }
@@ -1293,7 +1267,6 @@ async function delEntry(name) {
     const d = await jdel(`/api/entries/${encodeURIComponent(name)}`);
     CFG.entries = d.entries;
     renderEntries();
-    renderPairing();
     renderCards();
     toast("已删除 " + name);
   } catch (e) { toast("删除失败: " + e.message); }

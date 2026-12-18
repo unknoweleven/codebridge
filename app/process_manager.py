@@ -980,6 +980,26 @@ class ProcessManager:
             k for k in self._zrok_keys
             if self._procs.get(k) and self._procs[k].is_running()
         ]
+        # self-report WHY the public URL is missing instead of leaving the
+        # entry card stuck on "隧道建立中" forever: when a share process keeps
+        # dying (rotated token, unreachable API...), show the last line of its
+        # log; a fully healthy share state beats a stale env/binary error.
+        if self._zrok_keys and len(zrok_running) == len(self._zrok_keys):
+            zrok_error = ""
+        elif self._zrok_keys:
+            tails = []
+            for k in self._zrok_keys:
+                proc = self._procs.get(k)
+                if proc and not proc.is_running():
+                    last = [ln for ln in proc.logs
+                            if ln.strip() and not ln.startswith("[codebridge]")]
+                    if last:
+                        name, kind = k.split(":")[1], k.rsplit(":", 1)[1]
+                        tails.append(f"{name}/{kind}: {last[-1].strip()[:160]}")
+            zrok_error = "; ".join(tails[:2]) if tails else (
+                self._zrok_error or "zrok share 进程未运行")
+        else:
+            zrok_error = self._zrok_error
         return {
             "projects": projects,
             "entries": entries,
@@ -988,7 +1008,7 @@ class ProcessManager:
                 "running": bool(zrok_running),
                 "shares": len(zrok_running),
                 "total": len(self._zrok_keys),
-                "error": self._zrok_error,
+                "error": zrok_error,
                 "urls": self.zrok_public_urls(),
             },
         }
