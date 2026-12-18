@@ -131,11 +131,18 @@ Get-ChildItem $AppDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -R
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
 Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force
+# Strip __pycache__ from the COPIED runtime before manifest/patch generation:
+# uv's installer leaves stale stdlib .pyc files whose bytes differ between
+# builds, so the content-addressed manifest flagged them as "runtime changed"
+# and every patch was forced into contains_runtime=True -> the in-app one-click
+# updater (by design) refuses runtime patches and users had to grab the full
+# zip even when only app/web/serena_pkg actually changed.
 # remove stale copies first: Copy-Item -Recurse -Force would nest dir-in-dir on a rerun
 foreach ($d in "runtime", "serena_pkg", "mcpo_pkg", "hub_pkg") {
     if (Test-Path "dist\CodeBridge\bundled\$d") { Remove-Item -Recurse -Force "dist\CodeBridge\bundled\$d" }
 }
 Copy-Item bundled\runtime, bundled\serena_pkg, bundled\mcpo_pkg, bundled\hub_pkg dist\CodeBridge\bundled\ -Recurse -Force
+Get-ChildItem dist\CodeBridge\bundled -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 
 Compress-Archive -Path dist\CodeBridge -DestinationPath CodeBridge-portable.zip -Force
 Write-Host "Done -> CodeBridge-portable.zip"
