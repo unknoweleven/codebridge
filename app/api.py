@@ -906,6 +906,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "provider": "zrok",
                 "ok": bool(st.get("running")),
                 "running": bool(st.get("running")),
+                "retrying": bool(st.get("retrying")),
                 "urls": manager.zrok_public_urls(),
                 "error": st.get("error", ""),
                 "output": f"zrok shares: {st.get('shares', 0)}/{st.get('total', 0)} running",

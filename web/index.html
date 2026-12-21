@@ -667,7 +667,8 @@ async function rebuildTunnel() {
   btnLock.textContent = "重建中…(enable 可能需要几秒到半分钟)";
   try {
     const res = await jpost("/api/tunnel/rebuild");
-    if (res.error) toast("隧道已重建,但 enable 报错: " + res.error);
+    if (res.error) toast("隧道重建失败: " + res.error +
+      (res.retrying ? " — 已改为每 5 分钟自动重试" : ""));
     else toast("隧道已重建" + (res.running ? "" : ",share 启动中,几秒后看提示行"));
   } catch (e) { toast("重建失败: " + e.message); btnLock.textContent = ""; }
   refreshStatus();
@@ -1118,12 +1119,34 @@ function entryLamp(e) {
 
 const entryKeyShown = new Set();
 
+function tunnelProvider() {
+  const c = CFG.config || {};
+  if ((c.frp || {}).enabled) return "frp";
+  if ((c.zrok || {}).enabled) return "zrok";
+  return null;
+}
+
 function tunnelPendingHint() {
   const z = (LAST_STATUS || {}).zrok || {};
-  if (z.error) return "公网隧道未就绪 — " + z.error + " — 点「诊断」看 zrok 日志";
+  const retry = z.retrying ? "(每 5 分钟自动重试中)" : "";
+  if (z.error) return "公网隧道未就绪 — " + z.error + retry + " — 点「诊断」看 zrok 日志";
   if (z.total && z.shares < z.total)
     return "zrok share 未全部运行(" + z.shares + "/" + z.total + ") — 点「诊断」查看";
   return "隧道建立中 — 公网地址就绪后卡片会自动切换";
+}
+
+// the card lamp above only reflects the LOCAL gateway; the tunnel is a
+// separate chain and used to be invisible ("卡片一直显示正常,隧道却死了")
+function entryTunnelLamp(e) {
+  if (tunnelProvider() !== "zrok") return "";
+  const ep = e.endpoints || {};
+  if (!ep.via_tunnel) return "";
+  if (!ep.tunnel_pending)
+    return '<span class="svc" title="公网地址已就绪"><span class="dot on"></span>隧道</span>';
+  const z = (LAST_STATUS || {}).zrok || {};
+  const bad = !!z.error;
+  return `<span class="svc" title="${esc(tunnelPendingHint())}">` +
+    `<span class="dot ${bad ? "off" : "wn"}"></span>${bad ? "隧道故障" : "隧道未就绪"}</span>`;
 }
 
 function renderEntries() {
@@ -1146,6 +1169,7 @@ function renderEntries() {
     <div class="ecard" data-entry="${en}">
       <div class="ehead">
         ${entryLamp(e)}
+        ${entryTunnelLamp(e)}
         <h3>${en}</h3>
         ${e.enabled === false ? '<span class="badge warn">已停止</span>' : ""}
         <div class="pairing">接

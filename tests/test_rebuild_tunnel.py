@@ -26,6 +26,7 @@ def _make_mgr(tmp_path, monkeypatch):
     mgr._zrok_cmds = {"entry:e1:zrok_mcp": "x", "entry:e1:zrok_rest": "y"}
     mgr._zrok_sig = "old-sig"
     mgr._zrok_error = ""
+    mgr._zrok_env_retrying = False
     mgr.zrok_urls = {"e1:mcp": "https://old.share.zrok.io"}
     mgr._frpc_toml = "old-toml"
     return mgr

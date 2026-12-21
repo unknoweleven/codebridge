@@ -24,6 +24,17 @@ from .tunnel import parse_share_url
 
 LOG_LINES = 500
 RESTART_DELAYS = [2, 5, 10]
+# after the quick restarts are exhausted, TRANSIENT (network) failures get a
+# fresh round every 5 minutes instead of dying forever; PERMANENT failures
+# (credentials) are given up on immediately - retrying cannot fix them
+RETRY_ROUND_SECONDS = 300
+# checked BEFORE auth markers: zrok wraps DNS/TLS failures in 'authentication
+# attempt failed' wording, so network evidence wins
+TRANSIENT_MARKERS = ("no such host", "getaddrinfow", "dial tcp", "i/o timeout",
+                     "timeout", "deadline exceeded", "connection refused",
+                     "connection reset", "network is unreachable", "tls")
+PERMANENT_MARKERS = ("401 unauthorized", "check the account token",
+                     "unauthorized", "invalid api token")
 
 
 def wait_http_ready(url: str, timeout: float = 30.0) -> bool:
@@ -162,6 +173,22 @@ class ManagedProcess:
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
 
+    def _failure_is_permanent(self) -> bool:
+        """Classify the LAST error in the log before giving up. zrok wraps
+        DNS/TLS failures in 'authentication attempt failed' wording, so the
+        network markers are checked FIRST - they mean the network is broken
+        (transient, worth retrying). Unknown errors default to transient:
+        a needless retry round is cheaper than a dead tunnel nobody notices."""
+        for line in reversed(self.logs):
+            low = line.lower()
+            if not any(w in low for w in ("[error]", "unable to", "unauthorized",
+                                          "failed")):
+                continue
+            if any(m in low for m in TRANSIENT_MARKERS):
+                return False
+            return any(m in low for m in PERMANENT_MARKERS)
+        return False
+
     def watcher_should_live(self) -> bool:
         """True while this ManagedProcess may still (re)produce a share URL:
         the subprocess is running, or auto_restart will bring it back. The
@@ -227,9 +254,30 @@ class ManagedProcess:
             if time.time() - started_at > 60:
                 attempt = 0
             if attempt >= len(RESTART_DELAYS):
-                self._gave_up = True
-                self.log("[codebridge] gave up after repeated restarts")
-                return
+                if self._failure_is_permanent():
+                    # retrying cannot change the answer (e.g. dead token) -
+                    # stop hammering and let the hint line show the reason
+                    self._gave_up = True
+                    self.log("[codebridge] gave up: permanent failure "
+                             "(credentials?) - fix the settings and use "
+                             "the 'rebuild tunnel' button")
+                    return
+                # network failure: keep trying a fresh round every 5 minutes
+                # instead of staying dead until the user notices
+                self.log(f"[codebridge] network not ready (transient "
+                         f"failure); retrying in "
+                         f"{RETRY_ROUND_SECONDS // 60} min")
+                if self._stopping.wait(RETRY_ROUND_SECONDS):
+                    return
+                if self._stopping.is_set():
+                    return
+                with self.lock:
+                    if self._stopping.is_set():
+                        return
+                    self._launch()
+                attempt = 0
+                started_at = time.time()
+                continue
             delay = RESTART_DELAYS[attempt]
             self.log(f"[codebridge] exited (code={code}), restarting in {delay}s")
             if self._stopping.wait(delay):
@@ -267,6 +315,10 @@ class ProcessManager:
         self._zrok_cmds: dict[str, str] = {}  # per-share command signature
         self._zrok_error: str = ""
         self.zrok_urls: dict[str, str] = {}  # "<entry>:<kind>" -> public URL
+        # enable-failure auto-retry (see _schedule_zrok_env_retry)
+        self._zrok_env_retry: threading.Thread | None = None
+        self._zrok_env_retry_stop = threading.Event()
+        self._zrok_env_retrying: bool = False
         self._lock = threading.Lock()
 
     @staticmethod
@@ -728,6 +780,38 @@ class ProcessManager:
         self._zrok_sig = ""
         self._zrok_error = ""
         self.zrok_urls = {}
+        self._zrok_env_retrying = False
+
+    def _schedule_zrok_env_retry(self, cfg: dict) -> None:
+        """enable failed (typically the network: TLS handshake timeout to the
+        zrok API). A plain return left the tunnel dead until the user clicked
+        something - the 0.6.46 field report '点重建没反应'. Re-run the whole
+        zrok sync every RETRY_ROUND_SECONDS until it succeeds, the tunnel is
+        disabled, or the app exits."""
+        self._zrok_env_retrying = True
+        prev = self._zrok_env_retry
+        if prev and prev.is_alive():
+            return
+        _cfg = cfg
+
+        def run() -> None:
+            while not self._zrok_env_retry_stop.wait(RETRY_ROUND_SECONDS):
+                cfg = self.store.load() if self.store else _cfg
+                if not (cfg.get("zrok") or {}).get("enabled"):
+                    self._zrok_env_retrying = False
+                    return
+                with self._lock:
+                    if self._zrok_sig:  # another sync succeeded meanwhile
+                        self._zrok_env_retrying = False
+                        return
+                _append_log("zrok--env.log",
+                            f"zrok enable failed earlier; retrying the "
+                            f"tunnel sync every {RETRY_ROUND_SECONDS // 60} min")
+                self._sync_tunnel(cfg)
+
+        self._zrok_env_retry = threading.Thread(target=run, daemon=True,
+                                                name="zrok-env-retry")
+        self._zrok_env_retry.start()
 
     def _sync_tunnel(self, cfg: dict) -> None:
         provider = generators.tunnel_provider(cfg)
@@ -841,6 +925,9 @@ class ProcessManager:
                 self._zrok_error = f"zrok binary not found: {binary} (download zrok >= v2 and put it in bundled/)"
                 return
             if not self._ensure_zrok_env(cfg):
+                # shares were NOT started; without a retry the tunnel stays
+                # dead until the user manually clicks something
+                self._schedule_zrok_env_retry(cfg)
                 return
             use_names = bool(cfg["zrok"].get("unique_names"))
             auto = bool(cfg.get("auto_restart", True))
@@ -887,6 +974,7 @@ class ProcessManager:
                     target=self._watch_share_url, args=(url_key, proc), daemon=True,
                 ).start()
             self._zrok_sig = sig
+            self._zrok_env_retrying = False  # a successful sync ends retries
 
     def _create_zrok_name(self, cfg: dict, entry: dict, kind: str) -> None:
         name = generators.zrok_share_name(cfg, entry, kind)
@@ -1107,6 +1195,7 @@ class ProcessManager:
                 "shares": len(zrok_running),
                 "total": len(self._zrok_keys),
                 "error": zrok_error,
+                "retrying": bool(self._zrok_env_retrying),
                 "urls": self.zrok_public_urls(),
             },
         }
