@@ -315,8 +315,17 @@ class TestParseShareUrl:
         assert parse_share_url(text) == "https://zje5x8p0k9pi.share.zrok.io"
 
     def test_fallback_generic_url(self):
+        # 0.6.45 field report: generic https URLs on keyword lines must be
+        # REJECTED - a ziti error line's controller URL (truncated at the
+        # port colon into a pathless 'bare' URL) used to be adopted as the
+        # share URL and overwrote the real one. Only *.zrok.io hosts or the
+        # official announcement line are trusted now.
         from app.tunnel import parse_share_url
-        assert parse_share_url("share url: https://myname.example.com ready") == "https://myname.example.com"
+        assert parse_share_url("share url: https://myname.example.com ready") == ""
+        # the announcement line still accepts custom domains (self-hosted)
+        assert parse_share_url(
+            "access your zrok share at the following endpoints:\n"
+            " https://myname.example.com") == "https://myname.example.com"
 
     def test_v2_json_log_without_scheme(self):
         from app.tunnel import parse_share_url

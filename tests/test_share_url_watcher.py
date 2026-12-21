@@ -166,3 +166,53 @@ def test_tail_thread_skips_previous_launch_content(tmp_path):
         f.write("fresh line from this launch\n")
     proc._tail_log_file(start_from=history_end)
     assert list(proc.logs) == ["fresh line from this launch"]
+
+
+# --- 0.6.45 field report: URL pollution -------------------------------------
+# ziti error lines carry "errorType":"*url.Error" (hits the 'url' keyword) and
+# their controller URL was truncated at the :443 port colon into a pathless
+# "bare" URL -> the controller address was adopted as the share URL and
+# OVERWROTE the real one in the UI.
+
+_ERROR_LINE = ('{"error":"Post \\"https://cc7da54f-8086-4ff9-b96d-6137124f6380'
+               '.production.netfoundry.io:443/edge/client/v1/sessions\\": '
+               'context deadline exceeded","errorType":"*url.Error",'
+               '"msg":"failure creating Bind session to service ei3qi5l1em4s"}')
+
+
+def test_error_lines_cannot_pollute_the_share_url():
+    assert parse_share_url(_ERROR_LINE) == ""
+
+
+def test_announcement_line_accepts_custom_frontend_domain():
+    # self-hosted zrok with a custom frontend domain: only the official
+    # announcement line may carry a non-zrok.io URL
+    line = ('{"msg":"access your zrok share at the following endpoints:'
+            '\\n https://share.my-zrok.example.com"}')
+    assert parse_share_url(line) == "https://share.my-zrok.example.com"
+
+
+def test_frontendEndpoints_remains_primary():
+    text = ('noise\n{"file":"sharePublic.go",'
+            '"msg":"started frontend","frontendEndpoints":'
+            '"https://abc.shares.zrok.io"}')
+    assert parse_share_url(text) == "https://abc.shares.zrok.io"
+
+
+def test_watcher_keeps_good_url_when_error_lines_arrive():
+    """The real sequence from the field report: share publishes its URL, then
+    ziti error lines stream past - the good URL must survive them."""
+    mgr = _make_mgr()
+    snaps = _run_watcher(mgr, [
+        lambda p: p.logs.append(_endpoints_line("ei3qi5l1em4s.shares.zrok.io")),
+        # 1: a burst of ziti error lines (latency probes, session refresh...)
+        lambda p: (p.logs.append(_ERROR_LINE),
+                   p.logs.append('{"msg":"latency timeout after [10s]"}')),
+        # 2: the same error line again on a later poll
+        lambda p: p.logs.append(_ERROR_LINE),
+        lambda p: (setattr(p, "_running", False), setattr(p, "_alive", False)),
+    ])
+    assert snaps[1] == "https://ei3qi5l1em4s.shares.zrok.io"
+    assert snaps[2] == "https://ei3qi5l1em4s.shares.zrok.io"  # NOT overwritten
+    assert snaps[3] == "https://ei3qi5l1em4s.shares.zrok.io"
+    assert mgr.zrok_urls == {}                                # death cleanup
