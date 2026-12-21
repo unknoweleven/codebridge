@@ -184,6 +184,7 @@
     </div>
     <div style="margin-top:12px">
       <button onclick="saveTunnel()">保存隧道设置</button>
+      <button class="ghost" onclick="rebuildTunnel()">重建隧道</button>
       <button class="ghost" onclick="previewFrpc()">预览 frpc.toml</button>
       <span class="msg" id="frp_state"></span>
     </div>
@@ -657,6 +658,18 @@ async function saveTunnel() {
     renderCards();
     toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "") + (z.enabled ? "，zrok 已同步" : ""));
   } catch (e) { toast("保存失败: " + e.message); }
+  refreshStatus();
+}
+
+async function rebuildTunnel() {
+  if (!confirm("重建隧道:停止全部 share/frpc、重新 enable zrok 环境、重建所有分享。公网地址会短暂中断(固定分享名不变)。继续?")) return;
+  const btnLock = $("frp_state");
+  btnLock.textContent = "重建中…(enable 可能需要几秒到半分钟)";
+  try {
+    const res = await jpost("/api/tunnel/rebuild");
+    if (res.error) toast("隧道已重建,但 enable 报错: " + res.error);
+    else toast("隧道已重建" + (res.running ? "" : ",share 启动中,几秒后看提示行"));
+  } catch (e) { toast("重建失败: " + e.message); btnLock.textContent = ""; }
   refreshStatus();
 }
 

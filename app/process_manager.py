@@ -907,6 +907,24 @@ class ProcessManager:
         is launched is harmless and lets public URLs resolve early)."""
         self._sync_tunnel(cfg)
 
+    def rebuild_tunnel(self, cfg: dict) -> None:
+        """Manual "rebuild tunnel" (settings button): stop every tunnel
+        process, forget the zrok credential fingerprint and cached URLs, then
+        sync from scratch - the next sync re-runs `zrok enable` and recreates
+        every share. One-click version of what used to require deleting
+        ~/.zrok2 by hand when the environment got stuck (401 storms, stale
+        shares, controller-side rate limiting)."""
+        with self._lock:
+            self._stop_zrok_locked()
+            self._stop_frpc_locked()
+        # drop the credential fingerprint so _ensure_zrok_env cannot take the
+        # "environment already matches" shortcut - a fresh enable IS the point
+        try:
+            (paths.base_dir() / ".zrok_env_marker").unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._sync_tunnel(cfg)
+
     def start_all(self, cfg: dict) -> None:
         for key in list(self._procs):
             if ":" in key:

@@ -914,6 +914,14 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         data["provider"] = "frp"
         return data
 
+    @router.post("/tunnel/rebuild")
+    def tunnel_rebuild() -> dict:
+        """Settings button: stop every tunnel process and sync from scratch
+        (zrok re-enables the environment, shares are recreated). Synchronous
+        like the config-save path; enable runs in-process with a 120s cap."""
+        manager.rebuild_tunnel(store.load())
+        return tunnel()
+
     @router.get("/diagnostics")
     def diagnostics() -> dict:
         return collect_diagnostics(store, manager)
