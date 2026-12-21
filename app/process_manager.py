@@ -81,6 +81,9 @@ class ManagedProcess:
         self.logs: collections.deque[str] = collections.deque(maxlen=LOG_LINES)
         self.lock = threading.Lock()
         self._stopping = threading.Event()
+        # set when _monitor exhausts RESTART_DELAYS: the subprocess is dead
+        # and will NOT come back, so anything waiting on it may give up too
+        self._gave_up = False
 
     def start(self) -> None:
         with self.lock:
@@ -98,6 +101,9 @@ class ManagedProcess:
         launch_env = {**os.environ, **self.env} if self.env else None
         if self.file_logs and self.log_file is not None:
             self._fh = open(self.log_file, "ab")
+            # EOF right now = everything written before this launch; the new
+            # tail thread must start feeding from here, not from byte 0
+            tail_from = self._fh.tell()
             self.proc = subprocess.Popen(
                 self.cmd,
                 stdout=self._fh,
@@ -106,7 +112,8 @@ class ManagedProcess:
                 creationflags=creationflags,
                 start_new_session=(sys.platform != "win32"),
             )
-            threading.Thread(target=self._tail_log_file, daemon=True).start()
+            threading.Thread(target=self._tail_log_file, args=(tail_from,),
+                             daemon=True).start()
             self.log(f"[codebridge] started pid={self.proc.pid}: {shlex.join(self.cmd)}")
             return
         self.proc = subprocess.Popen(
@@ -155,11 +162,28 @@ class ManagedProcess:
     def is_running(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
 
-    def _tail_log_file(self) -> None:
+    def watcher_should_live(self) -> bool:
+        """True while this ManagedProcess may still (re)produce a share URL:
+        the subprocess is running, or auto_restart will bring it back. The
+        share-URL watcher polls on this instead of is_running(), otherwise it
+        dies on the FIRST subprocess exit and never sees the URL published by
+        the restarted share (crash-restart cycles left the UI on local
+        addresses forever, even though the log showed the share URL)."""
+        if self._stopping.is_set():
+            return False
+        if self.is_running():
+            return True
+        return self.auto_restart and not self._gave_up
+
+    def _tail_log_file(self, start_from: int = 0) -> None:
         """Feed the redirected log file back into self.logs so the UI log tab
-        and the zrok share-URL watcher see the same stream as with pipes."""
+        and the zrok share-URL watcher see the same stream as with pipes.
+        start_from skips content written by PREVIOUS launches - without it,
+        every relaunch re-read the whole file from byte 0 and re-fed the entire
+        history into self.logs (duplicate 'started pid=...' lines in the UI)."""
         try:
             with open(self.log_file, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(start_from)
                 while True:
                     line = f.readline()
                     if line:
@@ -203,6 +227,7 @@ class ManagedProcess:
             if time.time() - started_at > 60:
                 attempt = 0
             if attempt >= len(RESTART_DELAYS):
+                self._gave_up = True
                 self.log("[codebridge] gave up after repeated restarts")
                 return
             delay = RESTART_DELAYS[attempt]
@@ -878,13 +903,33 @@ class ProcessManager:
         _append_log("zrok--env.log", f"$ {' '.join(cmd)}\n{output}")
 
     def _watch_share_url(self, url_key: str, proc: ManagedProcess) -> None:
-        while proc.is_running():
-            url = parse_share_url("\n".join(proc.logs))
-            if url and self.zrok_urls.get(url_key) != url:
-                self.zrok_urls[url_key] = url
-                proc.log(f"[codebridge] share url: {url}")
+        """Survives crash-restart cycles: zrok assigns a FRESH domain on every
+        relaunch, so (a) the watcher must keep polling across subprocess
+        restarts, (b) only output of the CURRENT launch is trusted, and (c) a
+        URL is wiped the moment its share dies - a stale domain must never
+        linger in the UI."""
+        running = False
+        while True:
+            if proc.is_running():
+                logs = list(proc.logs)
+                start = 0
+                for i in range(len(logs) - 1, -1, -1):
+                    if logs[i].startswith("[codebridge] started pid="):
+                        start = i + 1
+                        break
+                url = parse_share_url("\n".join(logs[start:]))
+                if url and self.zrok_urls.get(url_key) != url:
+                    self.zrok_urls[url_key] = url
+                    proc.log(f"[codebridge] share url: {url}")
+                running = True
+            elif running:
+                # the share just died (restarting or gave up): its URL is gone
+                self.zrok_urls.pop(url_key, None)
+                running = False
+            if not proc.watcher_should_live():
+                self.zrok_urls.pop(url_key, None)
+                return
             time.sleep(2)
-        self.zrok_urls.pop(url_key, None)
 
     def zrok_public_urls(self) -> dict[str, dict[str, str]]:
         out: dict[str, dict[str, str]] = {}
