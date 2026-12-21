@@ -25,6 +25,8 @@ from .config_store import ConfigStore
 from .diagnostics import collect as collect_diagnostics
 from .gateway import clear_access_log, query_access
 from .process_manager import ProcessManager
+from . import cloudflare as cf_api
+from .cloudflare import CloudflareError
 from . import probe as probe_mod
 from .tunnel import frpc_status
 from . import updater as updater_mod
@@ -53,6 +55,14 @@ class OAuthClientModel(BaseModel):
 class TestModel(BaseModel):
     name: str
     kind: str  # "mcp" | "rest"
+
+
+class CfVerifyModel(BaseModel):
+    """Optional form override: the verify button runs BEFORE the user saves,
+    so it sends what is currently typed; empty fields fall back to the saved
+    config."""
+    api_token: str = ""
+    domain: str = ""
 
 
 class TestServerModel(BaseModel):
@@ -744,8 +754,12 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 lines = manager.logs(f"entry:{entry}", comp)
             return {"project": entry, "comp": comp, "lines": lines}
         if comp not in ("serena", "mcpo", "frpc", "zrok_mcp", "zrok_rest",
-                        "gateway", "access"):
+                        "cloudflared", "gateway", "access"):
             raise HTTPException(404, "未知组件")
+        if comp == "cloudflared":
+            # single machine-wide process: the log key has no project prefix
+            return {"project": "", "comp": comp,
+                    "lines": manager.logs("", "cloudflared")}
         if comp in ("gateway", "access"):
             lines = _format_access(query_access(limit=200, project=project))
             if not lines:
@@ -789,7 +803,7 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
         # --- tunnel chain (this is where '看不到远程地址' comes from) ---
         provider = generators.tunnel_provider(cfg)
         if provider is None:
-            add("隧道", False, "frp 和 zrok 都未启用 —— 卡片只能显示本机地址")
+            add("隧道", False, "frp / zrok / cloudflare 都未启用 —— 卡片只能显示本机地址")
         else:
             add("隧道 provider", True, provider)
         st = manager.status()
@@ -822,6 +836,25 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "运行中" if st.get("frpc") else "未运行")
             add("frps 服务器地址", bool(frp.get("server_addr")),
                 frp.get("server_addr") or "未填写")
+        cfst = st.get("cloudflare") or {}
+        if provider == "cloudflare":
+            add("cloudflared.exe", bundled_exists(generators.cloudflare_binary()),
+                generators.cloudflare_binary())
+            if cfst.get("error"):
+                add("cloudflared 隧道", False, cfst["error"])
+            else:
+                add("cloudflared 隧道",
+                    bool(cfst.get("running")) and bool(cfst.get("ready")),
+                    "边缘就绪" if cfst.get("ready") else
+                    ("进程运行中,正在连接 Cloudflare 边缘" if cfst.get("running")
+                     else "未运行"))
+            urls = cfst.get("urls") or {}
+            n = sum(len(v) for v in urls.values())
+            enabled_entries = [e for e in cfg.get("entries") or []
+                               if e.get("enabled", True)]
+            expect = 2 * len(enabled_entries)
+            add("公网地址", n == expect and expect > 0,
+                f"{n}/{expect} 个(每入口 2 个: MCP + REST)" if expect else "无启用入口")
 
         # --- external MCP aggregation ---
         ext = [s for s in (cfg.get("mcp_servers") or []) if s.get("enabled", True)]
@@ -911,9 +944,80 @@ def build_router(store: ConfigStore, manager: ProcessManager) -> APIRouter:
                 "error": st.get("error", ""),
                 "output": f"zrok shares: {st.get('shares', 0)}/{st.get('total', 0)} running",
             }
+        if provider == "cloudflare":
+            st = manager.status().get("cloudflare", {})
+            ready = bool(st.get("ready"))
+            return {
+                "provider": "cloudflare",
+                "ok": bool(st.get("running")),
+                "running": bool(st.get("running")),
+                "ready": ready,
+                "retrying": bool(st.get("retrying")),
+                "urls": st.get("urls") or {},
+                "error": st.get("error", ""),
+                "output": ("cloudflared: edge ready" if ready
+                           else "cloudflared: connecting to the edge..."),
+            }
         data = frpc_status(cfg)
         data["provider"] = "frp"
         return data
+
+    @router.post("/tunnel/cloudflare/verify")
+    def tunnel_cf_verify(model: CfVerifyModel) -> dict:
+        """Dry-run of the cloudflared control plane, step by step, WRITES
+        NOTHING (no tunnel create, no DNS records): the settings page lights
+        each step green/red so a bad token or an un-hosted domain is named
+        before it can fail inside a save."""
+        cfg = store.load()
+        cf = cfg.get("cloudflare") or {}
+        token = (model.api_token or (cf.get("api_token") or "")).strip()
+        domain = (model.domain or (cf.get("domain") or "")).strip()
+        steps: list[dict] = []
+        if not token or not domain:
+            return {"steps": [{"name": "字段检查", "ok": False,
+                               "detail": "API Token 和域名都要填"}], "ok": False}
+        try:
+            cf_api.verify_token(token)
+            steps.append({"name": "API token", "ok": True, "detail": "有效"})
+        except CloudflareError as exc:
+            steps.append({"name": "API token", "ok": False, "detail": str(exc)})
+            return {"steps": steps, "ok": False}
+        try:
+            accounts = cf_api.list_accounts(token)
+            if not accounts:
+                raise CloudflareError("token 看不到任何账号(检查账号范围)")
+            steps.append({"name": "账号访问", "ok": True,
+                          "detail": accounts[0].get("name") or accounts[0]["id"]})
+        except CloudflareError as exc:
+            steps.append({"name": "账号访问", "ok": False, "detail": str(exc)})
+            return {"steps": steps, "ok": False}
+        zone = None
+        try:
+            zone = cf_api.get_zone(token, domain)
+            if not zone:
+                raise CloudflareError(
+                    f"域名 {domain} 未托管在这个 Cloudflare 账号下")
+            steps.append({"name": "域名 zone", "ok": True,
+                          "detail": f"{zone['name']} (状态 {zone.get('status', '?')})"})
+        except CloudflareError as exc:
+            steps.append({"name": "域名 zone", "ok": False, "detail": str(exc)})
+            return {"steps": steps, "ok": False}
+        try:
+            existing = cf_api.find_tunnel(token, accounts[0]["id"])
+            n_entries = len(generators.enabled_entries(cfg))
+            steps.append({
+                "name": "隧道", "ok": True,
+                "detail": (f"已存在 codebridge 隧道,保存时将复用" if existing
+                           else "尚无 codebridge 隧道,保存时将自动创建"),
+            })
+            steps.append({
+                "name": "DNS", "ok": True,
+                "detail": f"将为 {n_entries} 个入口各建 2 条 CNAME(已存在的自动跳过)",
+            })
+        except CloudflareError as exc:
+            steps.append({"name": "隧道", "ok": False, "detail": str(exc)})
+            return {"steps": steps, "ok": False}
+        return {"steps": steps, "ok": all(s["ok"] for s in steps)}
 
     @router.post("/tunnel/rebuild")
     def tunnel_rebuild() -> dict:

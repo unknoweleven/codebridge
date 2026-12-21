@@ -47,6 +47,7 @@ jobs:
             "$env:TEMP\zipcheck\CodeBridge\bundled\uv.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\frpc.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\zrok2.exe",
+            "$env:TEMP\zipcheck\CodeBridge\bundled\cloudflared.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe",
             "$env:TEMP\zipcheck\CodeBridge\bundled\entry_runner.py",
             "$env:TEMP\zipcheck\CodeBridge\bundled\serena_pkg\serena",
@@ -72,6 +73,10 @@ jobs:
           # unresolved dashboard_api) fails THIS build instead of in the field
           & "$env:TEMP\zipcheck\CodeBridge\bundled\runtime\python.exe" -c "import importlib.util, os; base=r'$env:TEMP\zipcheck\CodeBridge\bundled'; spec=importlib.util.spec_from_file_location('entry_runner', os.path.join(base, 'entry_runner.py')); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.prepare_pkg_path(os.path.join(base, 'serena_pkg')); import serena.agent, serena.cli; print('serena_pkg import OK')"
           if ($LASTEXITCODE -ne 0) { throw "bundled serena_pkg import smoke test failed" }
+          # cloudflared smoke: the vendored tunnel daemon must be a working
+          # executable (wrong arch / truncated download fails the build here)
+          & "$env:TEMP\zipcheck\CodeBridge\bundled\cloudflared.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "bundled cloudflared smoke test failed" }
           # loose-app layout end-to-end: run the frozen exe headless - the
           # frozen PYZ provides deps while app/*.py is imported from the
           # install root, exactly how the app runs after an in-app patch
@@ -110,20 +115,29 @@ jobs:
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           python packaging/make_patch.py manifest dist/CodeBridge --version $ver --out "CodeBridge-manifest-v$ver.json"
-          # diff against the most recent earlier release that shipped a manifest
-          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=20" | ConvertFrom-Json
-          $prev = $null; $prevAsset = $null
+          # cross-version incremental patches (field report 0.6.43: a user on
+          # 0.6.41 got 'no patch for your baseline' because only the SINGLE
+          # most recent manifest-bearing release got a patch). Generate one
+          # patch per each of the last THREE manifest-bearing releases - the
+          # updater side needs zero changes, it already looks for
+          # patch-<current>-to-<latest>.
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=30" | ConvertFrom-Json
+          $prevs = @()
           foreach ($r in $releases) {
             if ($r.tag_name -eq "v$ver") { continue }
             $a = $r.assets | Where-Object { $_.name -like "CodeBridge-manifest-*.json" } | Select-Object -First 1
-            if ($a) { $prev = $r; $prevAsset = $a; break }
+            if ($a) { $prevs += @{ ver = $r.tag_name.TrimStart("v"); asset = $a }; if ($prevs.Count -ge 3) { break } }
           }
-          if (-not $prev) { Write-Host "no earlier release carries a manifest - full zip only"; exit 0 }
-          $prevVer = $prev.tag_name.TrimStart("v")
-          Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($prevAsset.id)" `
-            -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/octet-stream" } `
-            -OutFile prev-manifest.json
-          python packaging/make_patch.py patch dist/CodeBridge --prev prev-manifest.json --from $prevVer --to $ver --out "CodeBridge-patch-$prevVer-to-$ver.zip"
+          if (-not $prevs) { Write-Host "no earlier release carries a manifest - full zip only"; exit 0 }
+          foreach ($m in $prevs) {
+            $prevVer = $m.ver
+            Write-Host "generating patch $prevVer -> $ver"
+            Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($m.asset.id)" `
+              -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/octet-stream" } `
+              -OutFile "prev-$prevVer-manifest.json"
+            python packaging/make_patch.py patch dist/CodeBridge --prev "prev-$prevVer-manifest.json" --from $prevVer --to $ver --out "CodeBridge-patch-$prevVer-to-$ver.zip"
+            if ($LASTEXITCODE -ne 0) { throw "patch generation failed for $prevVer -> $ver" }
+          }
 
       - name: Upload artifact (Actions page)
         uses: actions/upload-artifact@v4

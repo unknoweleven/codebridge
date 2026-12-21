@@ -7,6 +7,9 @@ $ErrorActionPreference = "Stop"
 $FrpVersion = "0.61.2"
 $UvVersion = "0.7.12"
 $ZrokVersion = "2.0.11"
+# Cloudflare Tunnel daemon (third tunnel provider): official single-file
+# binary, same vendoring pattern as frpc/uv/zrok. Upgrade deliberately.
+$CloudflaredVersion = "2026.12.2"
 $FastmcpVersion = "4.2.7"
 # Pin to a COMMIT, not a tag: a tag can be OLDER than the serena that already
 # wrote the user's shared ~/.serena state (pickles reference class paths like
@@ -41,6 +44,11 @@ if (-not (Test-Path bundled\zrok2.exe)) {
     Invoke-WebRequest "https://github.com/openziti/zrok/releases/download/v$ZrokVersion/zrok_${ZrokVersion}_windows_amd64.tar.gz" -OutFile "$env:TEMP\zrok.tar.gz"
     tar -xzf "$env:TEMP\zrok.tar.gz" -C "$env:TEMP" zrok2.exe
     Copy-Item "$env:TEMP\zrok2.exe" bundled\
+}
+
+if (-not (Test-Path bundled\cloudflared.exe)) {
+    Write-Host "Downloading cloudflared v$CloudflaredVersion ..."
+    Invoke-WebRequest "https://github.com/cloudflare/cloudflared/releases/download/$CloudflaredVersion/cloudflared-windows-amd64.exe" -OutFile bundled\cloudflared.exe
 }
 
 # Pre-install serena + mcpo into a fully RELOCATABLE portable layout so the
@@ -130,7 +138,7 @@ Copy-Item app $AppDst -Recurse -Force
 Get-ChildItem $AppDst -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 
 New-Item -ItemType Directory -Force dist\CodeBridge\bundled | Out-Null
-Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force
+Copy-Item bundled\frpc.exe, bundled\uv.exe, bundled\zrok2.exe, bundled\cloudflared.exe, bundled\entry_runner.py dist\CodeBridge\bundled\ -Force
 # Strip __pycache__ from the COPIED runtime before manifest/patch generation:
 # uv's installer leaves stale stdlib .pyc files whose bytes differ between
 # builds, so the content-addressed manifest flagged them as "runtime changed"

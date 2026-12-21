@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -128,6 +129,8 @@ def tunnel_provider(cfg: dict) -> str | None:
         return "frp"
     if cfg["zrok"].get("enabled"):
         return "zrok"
+    if (cfg.get("cloudflare") or {}).get("enabled"):
+        return "cloudflare"
     return None
 
 
@@ -177,6 +180,89 @@ def zrok_signature(cfg: dict) -> str:
     return "|".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# Cloudflare Tunnel (third provider): one cloudflared process for ALL
+# entries, hostname-based ingress, PUBLIC URL KNOWN AT CONFIG TIME (no log
+# parsing, no tunnel_pending guessing). See app/cloudflare.py for the API.
+# ---------------------------------------------------------------------------
+
+def cloudflare_binary() -> str:
+    return paths.bundled("cloudflared.exe" if sys.platform == "win32"
+                         else "cloudflared")
+
+
+def cloudflare_hostname(entry_name: str, kind: str, domain: str) -> str:
+    """Deterministic public host: <slug>-<kind>.<domain>. The URL is decided
+    by the ingress config itself, which is the whole point over zrok.
+    DNS labels must be lowercase [a-z0-9-]: slugify keeps case/underscores
+    (fine for zrok share names, ILLEGAL in a CNAME), so sanitize here."""
+    slug = slugify(entry_name).lower().replace("_", "-")
+    slug = re.sub(r"[^a-z0-9-]", "", slug).strip("-") or "entry"
+    return f"{slug}-{kind}.{domain.strip().lower()}"
+
+
+def cloudflare_ingress(cfg: dict) -> list[dict]:
+    """Ingress rules for PUT .../configurations: two hostnames per enabled
+    entry (path routing stays with the local front gateways), then the
+    mandatory catch-all LAST (Cloudflare rejects configs without it)."""
+    domain = (cfg.get("cloudflare") or {}).get("domain") or ""
+    rules: list[dict] = []
+    for e in enabled_entries(cfg):
+        ports = e["ports"]
+        rules.append({
+            "hostname": cloudflare_hostname(e["name"], "mcp", domain),
+            "service": f"http://127.0.0.1:{ports['front_mcp']}",
+        })
+        rules.append({
+            "hostname": cloudflare_hostname(e["name"], "rest", domain),
+            "service": f"http://127.0.0.1:{ports['front_rest']}",
+        })
+    rules.append({"service": "http_status:404"})
+    return rules
+
+
+def cloudflare_signature(cfg: dict) -> str:
+    """Full desired-state signature (ingress level): changing entries only
+    re-pushes the ingress config (seconds, no process bounce); the run-level
+    fields (token/domain/protocol/metrics) live in cloudflare_run_signature
+    and DO restart the single cloudflared process."""
+    cf = cfg.get("cloudflare") or {}
+    parts = [
+        "enabled" if cf.get("enabled") else "off",
+        (cf.get("domain") or "").strip().lower(),
+    ]
+    for e in enabled_entries(cfg):
+        ports = e["ports"]
+        parts.append(f"{e['name']}:{ports['front_mcp']}:{ports['front_rest']}")
+    return "|".join(parts)
+
+
+def cloudflare_run_signature(cfg: dict, run_token: str) -> str:
+    """What a RUNNING cloudflared process depends on: a change here means
+    stop + start (with the fresh run token / protocol / metrics port)."""
+    cf = cfg.get("cloudflare") or {}
+    return "|".join([
+        (cf.get("api_token") or "").strip(),
+        (cf.get("domain") or "").strip().lower(),
+        cf.get("protocol") or "http2",
+        str(int(cf.get("metrics_port") or 36500)),
+        run_token,
+    ])
+
+
+def cloudflare_command(cfg: dict, run_token: str) -> list[str]:
+    cf = cfg.get("cloudflare") or {}
+    return [
+        str(cloudflare_binary()),
+        "tunnel", "run",
+        "--token", run_token,
+        # QUIC (UDP 7844) gets throttled/broken on mainland ISPs; http2 rides
+        # the same TCP:443 path every HTTPS client here already uses
+        "--protocol", cf.get("protocol") or "http2",
+        "--metrics", f"127.0.0.1:{int(cf.get('metrics_port') or 36500)}",
+    ]
+
+
 def enabled_entries(cfg: dict) -> list[dict]:
     return [e for e in cfg.get("entries") or [] if e.get("enabled", True)]
 
@@ -219,7 +305,10 @@ def write_frpc_toml(cfg: dict) -> str:
 
 
 def project_endpoints(cfg: dict, project: dict, zrok_urls: dict | None = None) -> dict:
-    if tunnel_provider(cfg) == "zrok":
+    # zrok_urls is the generic per-name {"mcp": base, "rest": base} URL map
+    # the manager fills for the active provider (zrok parses its share logs;
+    # cloudflare builds the same map from the deterministic ingress hosts)
+    if tunnel_provider(cfg) in ("zrok", "cloudflare"):
         urls = (zrok_urls or {}).get(project["name"], {})
         mcp_url = urls.get("mcp", "")
         rest_url = urls.get("rest", "")
@@ -261,7 +350,7 @@ def entry_endpoints(cfg: dict, entry: dict, zrok_urls: dict | None = None) -> di
     and the per-entry briefing). Shape matches project_endpoints so the UI
     hint logic (tunnel_pending / via_tunnel) is unchanged."""
     ports = entry["ports"]
-    if tunnel_provider(cfg) == "zrok":
+    if tunnel_provider(cfg) in ("zrok", "cloudflare"):
         urls = (zrok_urls or {}).get(entry["name"], {})
         mcp_url = urls.get("mcp", "")
         rest_url = urls.get("rest", "")

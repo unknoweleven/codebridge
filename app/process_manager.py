@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import generators, paths
+from . import cloudflare as cf_api
+from .cloudflare import CloudflareError
 from .config_store import slugify
 from .gateway import Gateway
 from . import oauth as oauth_mod
@@ -35,6 +37,21 @@ TRANSIENT_MARKERS = ("no such host", "getaddrinfow", "dial tcp", "i/o timeout",
                      "connection reset", "network is unreachable", "tls")
 PERMANENT_MARKERS = ("401 unauthorized", "check the account token",
                      "unauthorized", "invalid api token")
+
+
+def _cloudflare_changed(old_cfg: dict, new_cfg: dict) -> bool:
+    """Any cloudflare-relevant config delta (ingress plan, credentials,
+    protocol, metrics port). WITHOUT this a token-only save with an already
+    running cloudflared changed nothing - the exact 0.6.42 zrok-token trap
+    replayed on the third provider."""
+    a = old_cfg.get("cloudflare") or {}
+    b = new_cfg.get("cloudflare") or {}
+    return (
+        generators.cloudflare_signature(old_cfg) != generators.cloudflare_signature(new_cfg)
+        or a.get("api_token") != b.get("api_token")
+        or a.get("protocol") != b.get("protocol")
+        or a.get("metrics_port") != b.get("metrics_port")
+    )
 
 
 def wait_http_ready(url: str, timeout: float = 30.0) -> bool:
@@ -319,6 +336,22 @@ class ProcessManager:
         self._zrok_env_retry: threading.Thread | None = None
         self._zrok_env_retry_stop = threading.Event()
         self._zrok_env_retrying: bool = False
+        # cloudflared (third provider): ONE process for every entry; the
+        # public URLs are deterministic (ingress config), so unlike zrok
+        # there is no log parsing - just "did the API setup succeed" and
+        # "is the single process alive + edge-ready"
+        self._cf_sig: str = ""
+        self._cf_run_sig: str = ""
+        self._cf_setup_sig: str = ""
+        self._cf_run_token: str = ""
+        self._cf_metrics_port: int = 36500
+        self._cf_configured: bool = False
+        self._cf_urls: dict[str, dict[str, str]] = {}
+        self._cf_ready: bool = False
+        self._cf_error: str = ""
+        self._cf_retrying: bool = False
+        self._cf_retry: threading.Thread | None = None
+        self._cf_retry_stop = threading.Event()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -770,6 +803,20 @@ class ProcessManager:
             proc.stop()
         self._frpc_toml = ""
 
+    def _stop_cloudflared_locked(self) -> None:
+        proc = self._procs.pop("cloudflared", None)
+        if proc:
+            proc.stop()
+        self._cf_sig = ""
+        self._cf_run_sig = ""
+        self._cf_setup_sig = ""
+        self._cf_run_token = ""
+        self._cf_configured = False
+        self._cf_urls = {}
+        self._cf_ready = False
+        self._cf_error = ""
+        self._cf_retrying = False
+
     def _stop_zrok_locked(self) -> None:
         for key in self._zrok_keys:
             proc = self._procs.pop(key, None)
@@ -820,10 +867,14 @@ class ProcessManager:
                 self._stop_zrok_locked()
             if provider != "frp":
                 self._stop_frpc_locked()
+            if provider != "cloudflare":
+                self._stop_cloudflared_locked()
         if provider == "frp":
             self._sync_frpc(cfg)
         elif provider == "zrok":
             self._sync_zrok(cfg)
+        elif provider == "cloudflare":
+            self._sync_cloudflared(cfg)
 
     @staticmethod
     def _zrok_env_key(cfg: dict) -> str:
@@ -976,6 +1027,178 @@ class ProcessManager:
             self._zrok_sig = sig
             self._zrok_env_retrying = False  # a successful sync ends retries
 
+    # -------------------------------------------------------------- cloudflared
+    # Model difference vs zrok: the public URL of every entry is decided by
+    # the ingress CONFIG (https://<slug>-<kind>.<domain>), not parsed from a
+    # process log. So the whole 0.6.45/46/47 bug class (watcher death, URL
+    # pollution, crash-loop guessing) cannot exist here. What CAN go wrong is
+    # the control plane (API unreachable, token bad, zone missing) - and the
+    # setup self-reports exactly that, then retries like zrok's enable.
+
+    def _sync_cloudflared(self, cfg: dict) -> None:
+        with self._lock:
+            cf = cfg.get("cloudflare") or {}
+            active = bool(
+                cf.get("enabled")
+                and (cf.get("api_token") or "").strip()
+                and (cf.get("domain") or "").strip()
+                and any(e.get("enabled", True) for e in cfg.get("entries") or [])
+            )
+            if not active:
+                self._stop_cloudflared_locked()
+                return
+        sig = generators.cloudflare_signature(cfg)
+        cf = cfg.get("cloudflare") or {}
+        # setup_sig = what the CONTROL PLANE state depends on (ingress plan +
+        # credentials). A token rotation with unchanged entries must re-push
+        # too (new token may be the only way to get a valid run token) - the
+        # ingress-only signature would short-circuit here and leave the old
+        # process running forever, the exact 0.6.42 zrok-token trap.
+        setup_sig = "|".join([sig, (cf.get("api_token") or "").strip(),
+                              (cf.get("domain") or "").strip().lower()])
+        with self._lock:
+            proc = self._procs.get("cloudflared")
+            run_sig = generators.cloudflare_run_signature(cfg, self._cf_run_token)
+            if (proc and proc.is_running() and self._cf_sig == sig
+                    and self._cf_run_sig == run_sig and self._cf_configured
+                    and not self._cf_error):
+                return
+        binary = generators.cloudflare_binary()
+        if not (Path(binary).exists() or shutil.which(binary)):
+            self._cf_error = (
+                f"cloudflared not found: {binary} "
+                "(put cloudflared-windows-amd64.exe into bundled/)")
+            return
+        if (self._cf_setup_sig != setup_sig or not self._cf_configured
+                or not self._cf_run_token):
+            if not self._setup_cloudflare(cfg):
+                self._schedule_cf_retry(cfg)
+                return
+            self._cf_setup_sig = setup_sig
+        run_sig = generators.cloudflare_run_signature(cfg, self._cf_run_token)
+        with self._lock:
+            proc = self._procs.get("cloudflared")
+            if proc and proc.is_running() and self._cf_run_sig == run_sig:
+                # only the ingress changed: the API push above is already
+                # live, the process must NOT bounce
+                self._cf_sig = sig
+                return
+            if proc:
+                proc.stop()
+            cmd = generators.cloudflare_command(cfg, self._cf_run_token)
+            self._cf_metrics_port = int((cfg.get("cloudflare") or {}).get(
+                "metrics_port") or 36500)
+            auto = bool(cfg.get("auto_restart", True))
+            proc = ManagedProcess(
+                "cloudflared", cmd, auto_restart=auto,
+                log_file=paths.log_dir() / "cloudflared.log", file_logs=True,
+            )
+            proc.start()
+            self._procs["cloudflared"] = proc
+            self._cf_sig = sig
+            self._cf_run_sig = run_sig
+            self._cf_retrying = False
+        threading.Thread(target=self._watch_cloudflared, args=(proc,),
+                         daemon=True, name="cf-ready").start()
+
+    def _setup_cloudflare(self, cfg: dict) -> bool:
+        """Control-plane sync: find/create tunnel, push ingress, ensure DNS.
+        Idempotent end to end; every failure lands in _cf_error verbatim."""
+        cf = cfg.get("cloudflare") or {}
+        token = (cf.get("api_token") or "").strip()
+        domain = (cf.get("domain") or "").strip()
+        try:
+            accounts = cf_api.list_accounts(token)
+            if not accounts:
+                raise CloudflareError(
+                    "API token 有效但看不到任何账号(检查 token 的账号范围)")
+            account_id = accounts[0]["id"]
+            zone = cf_api.get_zone(token, domain)
+            if not zone:
+                raise CloudflareError(
+                    f"域名 {domain} 未托管在这个 Cloudflare 账号下(zone not found)")
+            tunnel = cf_api.find_or_create_tunnel(token, account_id)
+            run_token = cf_api.tunnel_run_token(token, account_id, tunnel["id"])
+            if not run_token:
+                raise CloudflareError("拿到了隧道但取不到运行 token")
+            cf_api.put_ingress(token, account_id, tunnel["id"],
+                               generators.cloudflare_ingress(cfg))
+            urls: dict[str, dict[str, str]] = {}
+            for e in generators.enabled_entries(cfg):
+                for kind in ("mcp", "rest"):
+                    host = generators.cloudflare_hostname(e["name"], kind, domain)
+                    cf_api.ensure_dns(token, zone["id"], host, tunnel["id"])
+                    urls.setdefault(e["name"], {})[kind] = f"https://{host}"
+        except CloudflareError as exc:
+            self._cf_error = f"Cloudflare API: {exc}"
+            _append_log("cloudflared--setup.log",
+                        f"setup failed: {self._cf_error}")
+            return False
+        self._cf_run_token = run_token
+        self._cf_urls = urls
+        self._cf_sig = generators.cloudflare_signature(cfg)
+        self._cf_configured = True
+        self._cf_error = ""
+        _append_log("cloudflared--setup.log",
+                    f"setup ok: tunnel={tunnel['id']} entries={len(urls)} "
+                    f"domain={domain}")
+        return True
+
+    def _schedule_cf_retry(self, cfg: dict) -> None:
+        """Control-plane setup failed (network to api.cloudflare.com, etc.):
+        re-run the full sync every RETRY_ROUND_SECONDS until it succeeds, the
+        provider is disabled, or the app exits - same contract as the zrok
+        enable retry, because a dead-until-clicked tunnel is exactly the
+        0.6.46 field complaint this codebase already fixed once."""
+        self._cf_retrying = True
+        prev = self._cf_retry
+        if prev and prev.is_alive():
+            return
+
+        def run() -> None:
+            while not self._cf_retry_stop.wait(RETRY_ROUND_SECONDS):
+                cur = self.store.load() if self.store else cfg
+                if not (cur.get("cloudflare") or {}).get("enabled"):
+                    self._cf_retrying = False
+                    return
+                with self._lock:
+                    if self._cf_configured and not self._cf_error:
+                        self._cf_retrying = False
+                        return
+                _append_log("cloudflared--setup.log",
+                            f"setup failed earlier; retrying every "
+                            f"{RETRY_ROUND_SECONDS // 60} min")
+                self._sync_tunnel(cur)
+
+        self._cf_retry = threading.Thread(target=run, daemon=True,
+                                          name="cf-setup-retry")
+        self._cf_retry.start()
+
+    def _watch_cloudflared(self, proc) -> None:
+        """Ready-lamp thread: probes cloudflared's local /ready (200 only
+        when at least one edge connection is established). When the process
+        dies the URLs are hidden immediately - the card must never show a
+        tunnel that is not actually serving."""
+        while True:
+            if proc.is_running():
+                self._cf_ready = cf_api.cloudflared_ready(self._cf_metrics_port)
+            else:
+                self._cf_ready = False
+            if not proc.watcher_should_live():
+                self._cf_ready = False
+                return
+            time.sleep(3)
+
+    def cf_public_urls(self) -> dict[str, dict[str, str]]:
+        """Deterministic per-entry public URLs; present ONLY while the tunnel
+        is configured and the process is alive (honest pending state)."""
+        if not self._cf_configured:
+            return {}
+        proc = self._procs.get("cloudflared")
+        if not (proc and proc.is_running()):
+            return {}
+        return {name: dict(kinds) for name, kinds in self._cf_urls.items()}
+
     def _create_zrok_name(self, cfg: dict, entry: dict, kind: str) -> None:
         name = generators.zrok_share_name(cfg, entry, kind)
         cmd = [str(generators.zrok_binary()), "create", "name", name]
@@ -1029,6 +1252,8 @@ class ProcessManager:
     def tunnel_running(self) -> bool:
         if self._procs.get("frpc") and self._procs["frpc"].is_running():
             return True
+        if self._procs.get("cloudflared") and self._procs["cloudflared"].is_running():
+            return True
         return any(
             self._procs.get(k) and self._procs[k].is_running()
             for k in self._zrok_keys
@@ -1050,6 +1275,7 @@ class ProcessManager:
         with self._lock:
             self._stop_zrok_locked()
             self._stop_frpc_locked()
+            self._stop_cloudflared_locked()
         # drop the credential fingerprint so _ensure_zrok_env cannot take the
         # "environment already matches" shortcut - a fresh enable IS the point
         try:
@@ -1073,6 +1299,7 @@ class ProcessManager:
     def stop_all(self) -> None:
         with self._lock:
             self._stop_zrok_locked()
+            self._stop_cloudflared_locked()
             for key in list(self._procs):
                 if ":" in key:
                     self._stop_project_locked(key.split(":", 1)[0])
@@ -1124,6 +1351,7 @@ class ProcessManager:
         tunnel_changed = (
             generators.render_frpc_toml(old_cfg) != generators.render_frpc_toml(new_cfg)
             or generators.zrok_signature(old_cfg) != generators.zrok_signature(new_cfg)
+            or _cloudflare_changed(old_cfg, new_cfg)
             or generators.tunnel_provider(old_cfg) != generators.tunnel_provider(new_cfg)
         )
         if tunnel_changed:
@@ -1138,8 +1366,8 @@ class ProcessManager:
     def status(self) -> dict:
         projects: dict[str, dict] = {}
         for key, proc in self._procs.items():
-            if key == "frpc":
-                continue
+            if key in ("frpc", "cloudflared"):
+                continue  # machine-wide tunnel processes, no name:comp shape
             name, comp = key.rsplit(":", 1)
             entry = projects.setdefault(name, {"serena": False, "mcpo": False, "gateway": False})
             entry[comp] = proc.is_running()
@@ -1186,6 +1414,7 @@ class ProcessManager:
                 self._zrok_error or "zrok share 进程未运行")
         else:
             zrok_error = self._zrok_error
+        cf_proc = self._procs.get("cloudflared")
         return {
             "projects": projects,
             "entries": entries,
@@ -1198,10 +1427,21 @@ class ProcessManager:
                 "retrying": bool(self._zrok_env_retrying),
                 "urls": self.zrok_public_urls(),
             },
+            "cloudflare": {
+                "running": bool(cf_proc and cf_proc.is_running()),
+                "ready": bool(self._cf_ready),
+                "configured": bool(self._cf_configured),
+                "error": self._cf_error,
+                "retrying": bool(self._cf_retrying),
+                "urls": self.cf_public_urls(),
+            },
         }
 
     def logs(self, name: str, comp: str) -> list[str]:
-        proc = self._procs.get(f"{name}:{comp}")
+        # machine-wide tunnel processes (frpc, cloudflared) live under a bare
+        # key with no "project:" prefix
+        key = f"{name}:{comp}" if name else comp
+        proc = self._procs.get(key)
         return list(proc.logs) if proc else []
 
     def shutdown(self) -> None:

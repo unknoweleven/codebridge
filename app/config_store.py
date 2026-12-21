@@ -77,6 +77,16 @@ DEFAULTS: dict[str, Any] = {
         "api_endpoint": "",
         "unique_names": False,
     },
+    # third tunnel provider (v0.6.48): one cloudflared process, hostname
+    # ingress, deterministic public URLs; protocol http2 because QUIC (UDP
+    # 7844) is throttled on mainland ISPs
+    "cloudflare": {
+        "enabled": False,
+        "api_token": "",
+        "domain": "",
+        "protocol": "http2",
+        "metrics_port": 36500,
+    },
     "security": {"ui_password": "", "blocked_ips": []},
     # external MCP servers the hub may aggregate (FastMCP composition):
     # name: tool prefix + identifier; transport: "http" (streamable URL) or
@@ -298,6 +308,19 @@ def validate(cfg: dict) -> list[str]:
     zrok = cfg["zrok"]
     if frp.get("enabled") and zrok.get("enabled"):
         errors.append("frp and zrok tunnels are both enabled; enable only one")
+    cf = cfg.get("cloudflare") or {}
+    cf_on = [
+        n for n, on in (("frp", frp.get("enabled")), ("zrok", zrok.get("enabled")),
+                        ("cloudflare", cf.get("enabled"))) if on
+    ]
+    if cf.get("enabled") and len(cf_on) > 1:
+        errors.append("cloudflare tunnel cannot be enabled together with "
+                      + "/".join(n for n in cf_on if n != "cloudflare"))
+    if cf.get("enabled"):
+        if not (cf.get("api_token") or "").strip():
+            errors.append("cloudflare tunnel needs an API token")
+        if not (cf.get("domain") or "").strip():
+            errors.append("cloudflare tunnel needs a domain")
     errors += validate_mcp_servers(cfg)
     errors += validate_oauth(cfg)
     errors += validate_entries(cfg)

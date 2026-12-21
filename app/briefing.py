@@ -44,6 +44,14 @@ def _entries(cfg: dict, project: dict, endpoints: dict) -> list[tuple[str, str, 
         else:
             rows.append(("zrok 公网入口(已启用, 地址未就绪 —— 请确认隧道已启动、本工程已开启;"
                          "分享建立后重新获取本须知)", "(等待分享 URL)", "-"))
+    elif provider == "cloudflare":
+        if has_public:
+            rows.append(("MCP 公网入口(Cloudflare 隧道)", endpoints["mcp"], "Bearer"))
+            rows.append(("REST 公网入口(Cloudflare 隧道, 文档在 /docs)",
+                         endpoints["rest"], "Bearer"))
+        else:
+            rows.append(("Cloudflare 公网入口(已启用, 地址未就绪 —— 设置页查看隧道自检;"
+                         "隧道就绪后重新获取本须知)", "(等待隧道就绪)", "-"))
     elif provider == "frp" and has_public:
         rows.append(("MCP 公网入口(frp 隧道)", endpoints["mcp"], "Bearer"))
         rows.append(("REST 公网入口(frp 隧道, 文档在 /docs)",

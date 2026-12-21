@@ -156,8 +156,8 @@
   <div id="page_settings" style="display:none">
 
   <details id="tunnelBox">
-    <summary>隧道设置（frp 或 zrok，二选一）</summary>
-    <div class="check"><input type="checkbox" id="frp_enabled"><span>启用 frp 隧道（自备 VPS 跑 frps，机器级单 frpc 进程，所有工程共用）</span></div>
+    <summary>隧道设置（frp / zrok / Cloudflare，三选一）</summary>
+    <div class="check"><input type="checkbox" id="frp_enabled" onchange="tunnelExclusive('frp')"><span>启用 frp 隧道（自备 VPS 跑 frps，机器级单 frpc 进程，所有工程共用）</span></div>
     <div class="row">
       <div><label>frps 服务器地址</label><input type="text" id="frp_addr" placeholder="your.server.com"></div>
       <div><label>frps 端口</label><input type="number" id="frp_port"></div>
@@ -169,13 +169,37 @@
     </div>
     <div class="check"><input type="checkbox" id="frp_proxy"><span>PROXY protocol v2（保留访问者真实 IP，推荐开启）</span></div>
     <hr style="border:none;border-top:1px solid #2a2f3a;margin:14px 0">
-    <div class="check"><input type="checkbox" id="zrok_enabled"><span>启用 zrok 公网隧道（无需 VPS，全开源；需先把 zrok2.exe 放入 bundled/）</span></div>
+    <div class="check"><input type="checkbox" id="zrok_enabled" onchange="tunnelExclusive('zrok')"><span>启用 zrok 公网隧道（无需 VPS，全开源；需先把 zrok2.exe 放入 bundled/）</span></div>
     <div id="zrok_fields">
       <label>zrok 账户 token（在 zrok.io 注册后获取；若本机环境已手动 enable 可留空）</label>
       <input type="text" id="zrok_token" placeholder="your zrok account token">
       <label>API endpoint（留空 = 官方 SaaS；自建控制器填 https://your.ctrl.example.com）</label>
       <input type="text" id="zrok_endpoint" placeholder="https://api.zrok.io">
       <div class="check"><input type="checkbox" id="zrok_names"><span>固定分享名（URL 稳定如 cb-proj-mcp.share.zrok.io；需账户支持 reserved name）</span></div>
+    </div>
+    <hr style="border:none;border-top:1px solid #2a2f3a;margin:14px 0">
+    <div class="check"><input type="checkbox" id="cf_enabled" onchange="tunnelExclusive('cf')"><span>启用 Cloudflare Tunnel（需一个托管在 Cloudflare 的域名 + API Token；单个 cloudflared 进程服务所有入口，公网地址由配置直接决定；注意：免费版单请求静默超时约 100 秒，流式响应不受影响）</span></div>
+    <div id="cf_fields">
+      <label>API Token（权限：Account → Cloudflare Tunnel → Edit；Zone → DNS → Edit）</label>
+      <input type="password" id="cf_token" placeholder="cloudflare api token" autocomplete="off">
+      <label>域名（根域即可；每个入口自动生成 &lt;slug&gt;-mcp.域名 / &lt;slug&gt;-rest.域名）</label>
+      <input type="text" id="cf_domain" placeholder="example.com">
+      <div class="row">
+        <div><label>连接协议</label>
+          <select id="cf_protocol">
+            <option value="http2">http2（TCP 443，国内网络更稳，推荐）</option>
+            <option value="quic">quic（UDP，可能被运营商 QoS）</option>
+            <option value="auto">auto（自动）</option>
+          </select>
+        </div>
+        <div><label>本地 metrics 端口（就绪探针用）</label>
+          <input type="number" id="cf_metrics" value="36500">
+        </div>
+      </div>
+      <div style="margin-top:8px">
+        <button class="ghost" onclick="verifyCloudflare()">检测连通性（不写入）</button>
+      </div>
+      <div id="cf_steps" style="margin-top:6px"></div>
     </div>
     <div class="row">
       <div><label>PyPI 镜像（uv 首次下载 Serena/mcpo 依赖用；国内网络 pypi.org 直连常被掐断）</label>
@@ -616,6 +640,7 @@ async function loadConfig() {
 function fillTunnelForm() {
   const f = CFG.config.frp;
   const z = CFG.config.zrok || {};
+  const cf = CFG.config.cloudflare || {};
   $("frp_enabled").checked = !!f.enabled;
   $("frp_addr").value = f.server_addr || "";
   $("frp_port").value = f.server_port || 7000;
@@ -627,14 +652,33 @@ function fillTunnelForm() {
   $("zrok_token").value = z.api_token || "";
   $("zrok_endpoint").value = z.api_endpoint || "";
   $("zrok_names").checked = !!z.unique_names;
+  $("cf_enabled").checked = !!cf.enabled;
+  $("cf_token").value = cf.api_token || "";
+  $("cf_domain").value = cf.domain || "";
+  $("cf_protocol").value = cf.protocol || "http2";
+  $("cf_metrics").value = cf.metrics_port || 36500;
   $("pypi_mirror").value = CFG.config.pypi_mirror || "";
+  toggleCfFields();
   // make the tunnel panel discoverable: auto-open when a provider is active
   const box = $("tunnelBox");
-  if (f.enabled || z.enabled) {
+  const active = f.enabled ? "frp" : (z.enabled ? "zrok" : (cf.enabled ? "Cloudflare" : ""));
+  if (active) {
     box.open = true;
-    box.querySelector("summary").textContent =
-      `隧道设置（当前启用: ${f.enabled ? "frp" : "zrok"}）`;
+    box.querySelector("summary").textContent = `隧道设置（当前启用: ${active}）`;
   }
+}
+
+// only ONE provider may be enabled (the backend validation rejects two;
+// unchecking the others here makes that rule visible instead of a 400)
+function tunnelExclusive(which) {
+  const map = { frp: "frp_enabled", zrok: "zrok_enabled", cf: "cf_enabled" };
+  if (!$(map[which]).checked) return;
+  for (const k in map) if (k !== which) $(map[k]).checked = false;
+  toggleCfFields();
+}
+
+function toggleCfFields() {
+  $("cf_fields").style.display = $("cf_enabled").checked ? "" : "none";
 }
 
 async function saveTunnel() {
@@ -651,20 +695,42 @@ async function saveTunnel() {
   z.api_token = $("zrok_token").value.trim();
   z.api_endpoint = $("zrok_endpoint").value.trim();
   z.unique_names = $("zrok_names").checked;
+  const cf = { ...(CFG.config.cloudflare || {}) };
+  cf.enabled = $("cf_enabled").checked;
+  cf.api_token = $("cf_token").value.trim();
+  cf.domain = $("cf_domain").value.trim();
+  cf.protocol = $("cf_protocol").value;
+  cf.metrics_port = parseInt($("cf_metrics").value) || 36500;
   try {
-    const res = await jput("/api/config", { frp: f, zrok: z,
+    const res = await jput("/api/config", { frp: f, zrok: z, cloudflare: cf,
       pypi_mirror: $("pypi_mirror").value.trim() });
     CFG.config = res.config;
     renderCards();
-    toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "") + (z.enabled ? "，zrok 已同步" : ""));
+    toast("隧道设置已保存" + (f.enabled ? "，frpc 已同步" : "")
+      + (z.enabled ? "，zrok 已同步" : "") + (cf.enabled ? "，cloudflared 已同步" : ""));
   } catch (e) { toast("保存失败: " + e.message); }
   refreshStatus();
 }
 
+// dry-run the Cloudflare control plane with what is CURRENTLY TYPED (not the
+// saved config): each step lights green/red with the raw API error - a bad
+// token or an un-hosted domain gets named before it can fail inside a save
+async function verifyCloudflare() {
+  const el = $("cf_steps");
+  el.innerHTML = '<div class="hint">检测中…</div>';
+  try {
+    const res = await jpost("/api/tunnel/cloudflare/verify",
+      { api_token: $("cf_token").value.trim(), domain: $("cf_domain").value.trim() });
+    el.innerHTML = (res.steps || []).map(s =>
+      `<div class="hint">${s.ok ? "✅" : "❌"} <b>${esc(s.name)}</b> — ${esc(s.detail || "")}</div>`
+    ).join("") || '<div class="hint">无结果</div>';
+  } catch (e) { el.innerHTML = `<div class="hint">检测失败: ${esc(e.message)}</div>`; }
+}
+
 async function rebuildTunnel() {
-  if (!confirm("重建隧道:停止全部 share/frpc、重新 enable zrok 环境、重建所有分享。公网地址会短暂中断(固定分享名不变)。继续?")) return;
+  if (!confirm("重建隧道:停止全部隧道进程并从头同步(zrok 重新 enable 环境;cloudflared 重推 ingress/DNS 并重启进程)。公网地址会短暂中断。继续?")) return;
   const btnLock = $("frp_state");
-  btnLock.textContent = "重建中…(enable 可能需要几秒到半分钟)";
+  btnLock.textContent = "重建中…(可能需要几秒到半分钟)";
   try {
     const res = await jpost("/api/tunnel/rebuild");
     if (res.error) toast("隧道重建失败: " + res.error +
@@ -1035,10 +1101,15 @@ async function refreshStatus() {
       $("frp_state").textContent = `zrok 隧道运行中（${st.zrok.shares}/${st.zrok.total}）`;
     } else if (st.zrok && st.zrok.error) {
       $("frp_state").textContent = "zrok: " + st.zrok.error;
+    } else if (st.cloudflare && st.cloudflare.running) {
+      $("frp_state").textContent = "cloudflared 运行中"
+        + (st.cloudflare.ready ? "（边缘就绪）" : "（正在连接 Cloudflare 边缘…）");
+    } else if (st.cloudflare && st.cloudflare.error) {
+      $("frp_state").textContent = "cloudflare: " + st.cloudflare.error;
     } else {
       $("frp_state").textContent = "";
     }
-    renderZrokUrls(st.zrok && st.zrok.urls || {});
+    renderZrokUrls((st.zrok && st.zrok.urls) || (st.cloudflare && st.cloudflare.urls) || {});
     if (!CFG) return;
     for (const p of CFG.projects || []) {
       // endpoints arrive with every poll: a zrok share URL can resolve long
@@ -1123,10 +1194,17 @@ function tunnelProvider() {
   const c = CFG.config || {};
   if ((c.frp || {}).enabled) return "frp";
   if ((c.zrok || {}).enabled) return "zrok";
+  if ((c.cloudflare || {}).enabled) return "cloudflare";
   return null;
 }
 
 function tunnelPendingHint() {
+  if (tunnelProvider() === "cloudflare") {
+    const c = (LAST_STATUS || {}).cloudflare || {};
+    const retry = c.retrying ? "(每 5 分钟自动重试中)" : "";
+    if (c.error) return "公网隧道未就绪 — " + c.error + retry + " — 点「诊断」看 cloudflared 日志";
+    return "隧道建立中 — cloudflared 正在连接 Cloudflare 边缘,就绪后卡片地址自动切换";
+  }
   const z = (LAST_STATUS || {}).zrok || {};
   const retry = z.retrying ? "(每 5 分钟自动重试中)" : "";
   if (z.error) return "公网隧道未就绪 — " + z.error + retry + " — 点「诊断」看 zrok 日志";
@@ -1138,11 +1216,20 @@ function tunnelPendingHint() {
 // the card lamp above only reflects the LOCAL gateway; the tunnel is a
 // separate chain and used to be invisible ("卡片一直显示正常,隧道却死了")
 function entryTunnelLamp(e) {
-  if (tunnelProvider() !== "zrok") return "";
+  const tp = tunnelProvider();
+  if (tp !== "zrok" && tp !== "cloudflare") return "";
   const ep = e.endpoints || {};
   if (!ep.via_tunnel) return "";
   if (!ep.tunnel_pending)
     return '<span class="svc" title="公网地址已就绪"><span class="dot on"></span>隧道</span>';
+  // cloudflare: the URL is deterministic, so "pending" means the process is
+  // down or the control-plane setup failed - both are honest 故障 states
+  if (tp === "cloudflare") {
+    const c = (LAST_STATUS || {}).cloudflare || {};
+    const bad = !c.running || !!c.error;
+    return `<span class="svc" title="${esc(tunnelPendingHint())}">` +
+      `<span class="dot ${bad ? "off" : "wn"}"></span>${bad ? "隧道故障" : "隧道未就绪"}</span>`;
+  }
   const z = (LAST_STATUS || {}).zrok || {};
   const bad = !!z.error;
   return `<span class="svc" title="${esc(tunnelPendingHint())}">` +
@@ -1337,7 +1424,8 @@ function openEntryLogs(name) {
   const comps = ["gateway"];
   if (CFG && CFG.config && CFG.config.zrok && CFG.config.zrok.enabled)
     comps.push("zrok_mcp", "zrok_rest");
-  const labels = { gateway: "访问记录", zrok_mcp: "zrok MCP", zrok_rest: "zrok REST" };
+  const labels = { gateway: "访问记录", zrok_mcp: "zrok MCP", zrok_rest: "zrok REST",
+    cloudflared: "cloudflared" };
   currentLogs = { entry: name, project: "", comps, comp: "gateway" };
   $("lg_name").textContent = "入口 " + name;
   $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
@@ -1623,8 +1711,8 @@ function fallbackCopy(text, done) {
 
 function openLogs(name) {
   const comps = ["serena", "mcpo"];
-  if (CFG && CFG.config && CFG.config.zrok && CFG.config.zrok.enabled)
-    comps.push("zrok_mcp", "zrok_rest");
+  if (CFG && CFG.config && CFG.config.cloudflare && CFG.config.cloudflare.enabled)
+    comps.push("cloudflared");
   currentLogs = { project: name, comps, comp: "serena" };
   $("lg_name").textContent = name;
   $("lg_tabs").innerHTML = currentLogs.comps.map(c =>
